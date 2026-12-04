@@ -33,3 +33,7 @@ html[data-motion] .sidebar{transition:none}
 @media(prefers-reduced-motion:no-preference){#dialog[open]::backdrop{animation:backdrop-in .5s cubic-bezier(.22,.61,.36,1)}}
 @keyframes backdrop-in{from{background:#1d302900}to{background:#1d30296b}}
 @media(max-width:600px){.glow{width:340px;height:340px;filter:blur(50px)}}
+
+.password-control{position:relative}
+.field .password-control input{padding-inline-end:46px;min-height:44px}
+.password-toggle{position:absolute;inset-block:2px;inset-inline-end:2px;width:40px;display:grid;place-items:center}

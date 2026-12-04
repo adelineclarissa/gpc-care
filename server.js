@@ -34,10 +34,15 @@ const configuredUsers = users.map(u => ({
 }));
 async function listAuthUsers() {
   if (!storage.listUsers) return configuredUsers;
-  const managed = await storage.listUsers();
+  const [managed,passwords] = await Promise.all([storage.listUsers(),storage.listPasswords()]);
   return configuredUsers.concat(managed.map(({passwordHash,...user}) => ({
     ...user, hash: Buffer.from(passwordHash, 'hex'),
-  })));
+  }))).map(user=>{
+    const credential = passwords.get(user.id);
+    if(!credential) return user;
+    const [salt,hash] = credential.split(':');
+    return {...user,salt,hash:Buffer.from(hash,'hex'),credential};
+  });
 }
 const vapid = process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY;
 const webpush = vapid ? (await import('web-push')).default : null;
@@ -51,6 +56,10 @@ async function body(req){
   for await(const chunk of req){data+=chunk;if(data.length>500000)fail('Request too large.',413);}
   try{return JSON.parse(data);}catch{fail('Invalid request.');}
 }
+function isFollowupOwner(value, users, memberIds) {
+  return typeof value==='string' && (value==='' || users.some(user=>user.id===value)
+    || (value.startsWith('member:') && memberIds.has(value.slice(7))));
+}
 function validate(data, state, users){
   if(!data || ['members','attendance','followups','interactions'].some(key=>!Array.isArray(data[key]))) fail('Invalid church records.');
   const date = value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
@@ -61,7 +70,7 @@ function validate(data, state, users){
   if(data.members.some(m=>!m || !id(m.id) || !str(m.name) || !m.name.trim() || !str(m.email) || !str(m.phone) || !date(m.created) || (m.birthday!=='' && !date(m.birthday)) || !owner(m.owner) || !['Active','New member','Inactive'].includes(m.status)) || !unique(data.members.map(m=>m.id))) fail('Check member details.');
   const members=new Set(data.members.map(m=>m.id));
   if(data.attendance.some(a=>!a || !date(a.date) || a.date>day() || !str(a.label) || !a.label.trim() || !Array.isArray(a.present) || !unique(a.present) || a.present.some(m=>!members.has(m)) || (a.sample!==undefined && (production || !Number.isInteger(a.sample) || a.sample<0))) || !unique(data.attendance.map(a=>a.date))) fail('Check attendance details.');
-  if(data.followups.some(f=>!f || !id(f.id) || !members.has(f.member) || !str(f.reason,1000) || !f.reason.trim() || !owner(f.owner) || (f.due!=='' && !date(f.due)) || !['Open','In progress','Complete','Overdue'].includes(f.status)) || !unique(data.followups.map(f=>f.id))) fail('Check follow-up details.');
+  if(data.followups.some(f=>!f || !id(f.id) || !members.has(f.member) || !str(f.reason,1000) || !f.reason.trim() || !isFollowupOwner(f.owner,users,members) || (f.due!=='' && !date(f.due)) || !['Open','In progress','Complete','Overdue'].includes(f.status)) || !unique(data.followups.map(f=>f.id))) fail('Check follow-up details.');
   if(data.interactions.some(i=>!i || !id(i.id) || !members.has(i.member) || !str(i.note,5000) || !i.note.trim() || !['Call','Message','Visit','Other'].includes(i.type) || !date(i.date) || !id(i.author) || (!owner(i.author) && !state.interactions.some(old=>old.id===i.id && old.author===i.author))) || !unique(data.interactions.map(i=>i.id))) fail('Check interaction details.');
   const optionalText = (record, fields) => fields.every(key=>record[key]===undefined || str(record[key],5000));
   const optionalDates = (record, fields) => fields.every(key=>record[key]===undefined || record[key]==='' || date(record[key]));
@@ -97,11 +106,13 @@ createServer(async(req,res)=>{
       if(production) attempts.set(key,{...old,count:old.count+1});
       const value=String(email || '').toLowerCase().trim();
       const candidate=authUsers.find(u=>u.email?.toLowerCase()===value || u.id.toLowerCase()===value);
-      const hash=scryptSync(String(password || '').slice(0,1024),candidate?.id || 'invalid-login',64);
+      const hash=scryptSync(String(password || '').slice(0,1024),candidate?.salt || candidate?.id || 'invalid-login',64);
       if(!candidate || !candidate.hash || !timingSafeEqual(hash,candidate.hash)) fail('Invalid email or password.',401);
       attempts.delete(key);
       const newToken=randomBytes(32).toString('hex');
-      await storage.saveSession(digest(newToken),candidate.id,now,now+604800000);
+      if(await storage.saveSession(digest(newToken),candidate.id,now,now+604800000,candidate.credential ?? null)===false){
+        fail('Invalid email or password.',401);
+      }
       res.setHeader('Set-Cookie','crm='+newToken+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800'+(production?'; Secure':''));
       return json(200,{ok:true});
     }
@@ -110,6 +121,20 @@ createServer(async(req,res)=>{
     if(path==='/api/logout' && req.method==='POST'){
       if(token) await storage.deleteSession(digest(token));
       res.setHeader('Set-Cookie','crm=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+(production?'; Secure':''));
+      return json(200,{ok:true});
+    }
+    if(path==='/api/password' && req.method==='PUT'){
+      if(!storage.changePassword) fail('Password changes are unavailable for this account.',403);
+      const {currentPassword,newPassword}=await body(req) ?? {};
+      if(typeof currentPassword!=='string' || currentPassword.length>1024 || typeof newPassword!=='string'
+        || newPassword.length<12 || newPassword.length>128) fail('Enter your current password and a new password with 12–128 characters.');
+      const currentHash=scryptSync(currentPassword,user.salt || user.id,64);
+      if(!timingSafeEqual(currentHash,user.hash)) fail('Current password is incorrect.');
+      if(newPassword===currentPassword) fail('Choose a password different from your current password.');
+      const salt=randomBytes(16).toString('hex');
+      const credential=salt+':'+scryptSync(newPassword,salt,64).toString('hex');
+      if(!await storage.changePassword(user.id,user.credential ?? null,credential)) fail('Password changed in another session. Sign in again.',409);
+      res.setHeader('Set-Cookie','crm=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure');
       return json(200,{ok:true});
     }
     if(path==='/api/users' && req.method==='POST'){
@@ -131,8 +156,21 @@ createServer(async(req,res)=>{
     if(path==='/api/state' && req.method==='GET'){
       const row=await read(), {subscriptions,preferences,alerts,...records}=JSON.parse(row.state);
       return json(200,{...records,version:row.version,users:authUsers.map(({id,name,role})=>({id,name,role})),user:{id:user.id,name:user.name,role:user.role},
-        demo:!production,canCreateUsers:user.role==='Admin' && Boolean(storage.createUser),today:day(),vapid:vapid ? process.env.VAPID_PUBLIC_KEY : null,telegramAvailable:!!process.env.TELEGRAM_BOT_TOKEN,
+        demo:!production,canChangePassword:Boolean(storage.changePassword),canCreateUsers:user.role==='Admin' && Boolean(storage.createUser),today:day(),vapid:vapid ? process.env.VAPID_PUBLIC_KEY : null,telegramAvailable:!!process.env.TELEGRAM_BOT_TOKEN,
         preferences:{birthdays:true,inactivity:true,followups:true,telegram:'',...preferences[user.id]}});
+    }
+    if(path==='/api/followups/assign' && req.method==='PUT'){
+      const input=await body(req);
+      const ids=input?.ids;
+      if(!Array.isArray(ids) || !ids.length || ids.some(id=>typeof id!=='string')) fail('Select at least one follow-up.');
+      const row=await read(), state=JSON.parse(row.state), selected=new Set(ids);
+      if(input.version!==row.version) conflict();
+      if(!isFollowupOwner(input.owner,authUsers,new Set(state.members.map(member=>member.id)))) fail('Choose a valid assignee.');
+      const matches=state.followups.filter(followup=>selected.has(followup.id));
+      if(matches.length!==selected.size) fail('A selected follow-up no longer exists.',409);
+      for(const followup of matches) followup.owner=input.owner;
+      if(!await write(state,row.version)) conflict();
+      return json(200,{version:row.version+1});
     }
     if(path==='/api/state' && req.method==='PUT'){
       const incoming=await body(req), row=await read(), state=JSON.parse(row.state);
@@ -201,6 +239,7 @@ async function scan(){
           s.alerts['task:'+alert.key]=today;
         });
       }
+      if(alert.owner?.startsWith('member:')) continue;
       for(const user of authUsers.filter(u=>!authUsers.some(a=>a.id===alert.owner) || alert.owner===u.id)){
         const p=state.preferences[user.id] || {}, key=user.id+':'+alert.key;
         if(p[alert.kind]===false || state.alerts[key]) continue;

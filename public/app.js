@@ -3,13 +3,14 @@ import * as motion from './motion.js';
 
 const root=document.querySelector('#app');
 const dialog=document.querySelector('#dialog');
+const selectedFollowups=new Set();
 const routes={dashboard:['Dashboard','dashboard'],members:['Members','users'],attendance:['Attendance','calendar'],followups:['Follow-ups','heart'],birthdays:['Birthdays','cake'],settings:['Settings','settings']};
 let state, range=4, myTasks=false, followupFilter='active', toastTimer, busy=false, installPrompt;
 const esc=value=>String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const date=(value,options={month:'short',day:'numeric'})=>value ? new Intl.DateTimeFormat('en-US',{timeZone:'UTC',...options}).format(new Date(value+'T12:00:00Z')) : '—';
 const uid=()=>crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
 const member=id=>state.members.find(m=>m.id===id);
-const owner=id=>state.users.find(u=>u.id===id)?.name || 'Unassigned';
+const owner=id=>state.users.find(u=>u.id===id)?.name || (id?.startsWith('member:') ? member(id.slice(7))?.name : '') || 'Unassigned';
 const sorted=()=>[...state.attendance].sort((a,b)=>a.date.localeCompare(b.date));
 const count=a=>a?.sample ?? a?.present.length ?? 0;
 const status=f=>f.status!=='Complete' && f.due && f.due<state.today ? 'Overdue' : f.status==='Overdue' ? 'Open' : f.status;
@@ -64,9 +65,9 @@ function birthdayRows(list){
   if(!list.length)return empty('No birthdays in this period.');
   return `<div class="birthday-list">${list.map(m=>`<div class="birthday-row">${avatar(m)}<div>${personLink(m)}<small>${m.days===0?'Today':m.days===1?'Tomorrow':`In ${m.days} days`}</small></div><span class="birthday-date">${date(m.next)}</span></div>`).join('')}</div>`;
 }
-function followupRows(list){
+function followupRows(list,selectable=false){
   if(!list.length)return empty('No follow-ups here.');
-  return `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Priority</th><th>Contact status</th><th>Next step</th><th>Assigned to</th><th>Follow up again</th><th>Task status</th><th aria-label="Actions"></th></tr></thead><tbody>${list.map(f=>{const m=member(f.member);return `<tr><td><div class="person-cell">${avatar(m)}${personLink(m)}</div></td><td>${esc(f.priority || '—')}</td><td>${esc(f.contactStage || '—')}</td><td>${esc(f.nextStep || f.reason)}</td><td>${esc(owner(f.owner))}</td><td>${date(f.due)}</td><td>${pill(status(f))}</td><td><button class="plain-icon" data-action="task" data-id="${esc(f.id)}" aria-label="Edit follow-up">${icon('dots',18)}</button></td></tr>`;}).join('')}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr>${selectable?'<th scope="col"><input type="checkbox" id="select-followups" aria-label="Select all visible follow-ups"></th>':''}<th>Member</th><th>Priority</th><th>Contact status</th><th>Next step</th><th>Assigned to</th><th>Follow up again</th><th>Task status</th><th aria-label="Actions"></th></tr></thead><tbody>${list.map(f=>{const m=member(f.member);return `<tr>${selectable?`<td><input type="checkbox" name="selected-followup" value="${esc(f.id)}" aria-label="Select follow-up for ${esc(m?.name || 'member')}" ${selectedFollowups.has(f.id)?'checked':''}></td>`:''}<td><div class="person-cell">${avatar(m)}${personLink(m)}</div></td><td>${esc(f.priority || '—')}</td><td>${esc(f.contactStage || '—')}</td><td>${esc(f.nextStep || f.reason)}</td><td>${esc(owner(f.owner))}</td><td>${date(f.due)}</td><td>${pill(status(f))}</td><td><button class="plain-icon" data-action="task" data-id="${esc(f.id)}" aria-label="Edit follow-up">${icon('dots',18)}</button></td></tr>`;}).join('')}</tbody></table></div>`;
 }
 function dashboard(){
   const past=sorted().filter(a=>a.date<=state.today), last=past.at(-1), prev=past.at(-2), change=count(last)-count(prev);
@@ -83,12 +84,23 @@ function memberRows(query='',filter=''){
 }
 const pages={
   dashboard,
-  members:()=>pageTitle('Members','Browse and manage your church member directory.',btn('Add Member','edit-member','plus','button primary'))+`<section class="card"><div class="toolbar"><label class="search-field">${icon('search',16)}<input id="member-search" placeholder="Search members…" aria-label="Search members"></label><select id="member-filter" class="compact-select" aria-label="Member status"><option value="">All statuses</option>${['Active','New member','Inactive'].map(s=>`<option>${s}</option>`).join('')}</select></div><div id="member-results">${memberRows()}</div></section>`,
+  members:()=>pageTitle('Members','Browse and manage your church member directory.',btn('Add Member','edit-member','plus','button primary'))+`<section class="card"><div class="toolbar"><label class="search-field">${icon('search',16)}<input id="member-search" placeholder="Search members…" aria-label="Search members"></label><select id="member-filter" class="compact-select" aria-label="Activity status"><option value="">All activity statuses</option>${['Active','New member','Inactive'].map(s=>`<option>${s}</option>`).join('')}</select></div><div id="member-results">${memberRows()}</div></section>`,
   attendance:()=>pageTitle('Attendance','Record and review weekly attendance.',btn('Record Attendance','record','plus','button primary'))+`<section class="card table-card"><div class="card-header"><h2>Service history</h2></div>${state.attendance.length?`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Service</th><th>Present</th><th></th></tr></thead><tbody>${sorted().reverse().map(a=>`<tr><td>${date(a.date,{year:'numeric',month:'short',day:'numeric'})}</td><td>${esc(a.label)}</td><td>${count(a)}</td><td>${btn('Edit','record','','button',a.date)}</td></tr>`).join('')}</tbody></table></div>`:empty('No services have been recorded.')}</section>`,
-  followups:()=>pageTitle('Follow-ups','Assign and track pastoral care across your team.',btn('New Follow-up','task','plus','button primary'))+`<section class="card"><div class="toolbar"><select id="followup-filter" class="compact-select" aria-label="Follow-up queue">${[['active','Needs follow-up'],['complete','Completed'],['all','All follow-ups']].map(([value,label])=>`<option value="${value}" ${value===followupFilter?'selected':''}>${label}</option>`).join('')}</select><label class="check-row"><input id="my-tasks" type="checkbox" ${myTasks?'checked':''}> Assigned to me</label></div>${followupRows([...state.followups].filter(f=>(!myTasks||f.owner===state.user.id) && (followupFilter==='all' || (f.status==='Complete')===(followupFilter==='complete'))).sort((a,b)=>Number(a.status==='Complete')-Number(b.status==='Complete') || (a.due || '9999').localeCompare(b.due || '9999')))}</section>`,
+  followups:()=>pageTitle('Follow-ups','Assign and track pastoral care across your team.',btn('New Follow-up','task','plus','button primary'))+`<section class="card"><div class="toolbar"><select id="followup-filter" class="compact-select" aria-label="Follow-up queue">${[['active','Needs follow-up'],['complete','Completed'],['all','All follow-ups']].map(([value,label])=>`<option value="${value}" ${value===followupFilter?'selected':''}>${label}</option>`).join('')}</select><label class="check-row"><input id="my-tasks" type="checkbox" ${myTasks?'checked':''}> Assigned to me</label><button type="button" class="button" data-action="assign-followups" disabled>Assign selected</button></div>${followupRows([...state.followups].filter(f=>(!myTasks||f.owner===state.user.id) && (followupFilter==='all' || (f.status==='Complete')===(followupFilter==='complete'))).sort((a,b)=>Number(a.status==='Complete')-Number(b.status==='Complete') || (a.due || '9999').localeCompare(b.due || '9999')),true)}</section>`,
   birthdays:()=>pageTitle('Birthdays','See upcoming birthdays for your church members.')+`<section class="card table-card"><div class="card-header"><h2>Next 12 months</h2></div>${birthdayRows(birthdays(365))}</section>`,
-  settings:()=>pageTitle('Settings',state.canCreateUsers?'Manage user accounts and notifications.':'Manage notifications for your account.')+`<div class="stack settings-grid">${state.canCreateUsers?accountSettings():''}<section class="card panel stack"><div><h2>Push notifications</h2><p class="muted">Enable push on each device you want to use. On iPhone or iPad, add ChurchCare to your Home Screen from Safari, then open it there.</p></div><div><button class="button primary" data-action="push-enable">Enable on this device</button> <button class="button" data-action="push-disable">Disable on this device</button></div>${installPrompt?btn('Install ChurchCare','install') : ''}</section><section class="card panel"><h2>Reminder preferences</h2><form id="preferences" class="stack"><div>${[['birthdays','Birthday reminders'],['inactivity','Inactivity alerts'],['followups','Follow-up due dates']].map(([key,label])=>`<label class="check-row"><input type="checkbox" name="${key}" ${state.preferences[key]?'checked':''}> ${label}</label>`).join('')}</div><label class="field">Telegram fallback chat ID<input name="telegram" inputmode="numeric" value="${esc(state.preferences.telegram)}" ${state.telegramAvailable?'':'disabled'} placeholder="${state.telegramAvailable?'Private chat ID':'Telegram is not configured'}"></label><p class="muted">When push delivery fails or no device is subscribed, ChurchCare can send your reminder to a private Telegram chat.</p><div><button class="button primary">Save Preferences</button></div></form></section></div>`
+  settings:()=>pageTitle('Settings',state.canCreateUsers?'Manage user accounts, passwords, and notifications.':'Manage your account and notifications.')+`<div class="stack settings-grid">${state.canChangePassword?passwordSettings():''}${state.canCreateUsers?accountSettings():''}<section class="card panel stack"><div><h2>Push notifications</h2><p class="muted">Enable push on each device you want to use. On iPhone or iPad, add ChurchCare to your Home Screen from Safari, then open it there.</p></div><div><button class="button primary" data-action="push-enable">Enable on this device</button> <button class="button" data-action="push-disable">Disable on this device</button></div>${installPrompt?btn('Install ChurchCare','install') : ''}</section><section class="card panel"><h2>Reminder preferences</h2><form id="preferences" class="stack"><div>${[['birthdays','Birthday reminders'],['inactivity','Inactivity alerts'],['followups','Follow-up due dates']].map(([key,label])=>`<label class="check-row"><input type="checkbox" name="${key}" ${state.preferences[key]?'checked':''}> ${label}</label>`).join('')}</div><label class="field">Telegram fallback chat ID<input name="telegram" inputmode="numeric" value="${esc(state.preferences.telegram)}" ${state.telegramAvailable?'':'disabled'} placeholder="${state.telegramAvailable?'Private chat ID':'Telegram is not configured'}"></label><p class="muted">When push delivery fails or no device is subscribed, ChurchCare can send your reminder to a private Telegram chat.</p><div><button class="button primary">Save Preferences</button></div></form></section></div>`
 };
+function passwordSettings(){
+  return `<section class="card panel stack"><h2>Change password</h2>
+    <form id="change-password" class="stack">
+      ${passwordField('Current password','currentPassword','current-password')}
+      ${passwordField('New password','newPassword','new-password')}
+      ${passwordField('Confirm new password','confirmPassword','new-password')}
+      <p class="muted">Use at least 12 characters. You’ll sign in again after saving.</p>
+      <p class="error" role="alert"></p><div><button class="button primary">Change Password</button></div>
+    </form>
+  </section>`;
+}
 function accountSettings(){
   return `<section class="card panel stack"><h2>User accounts</h2>
     <ul class="account-list">${state.users.map(user=>`<li>${esc(user.name)} <span class="muted">${esc(user.role)}</span></li>`).join('')}</ul>
@@ -96,13 +108,13 @@ function accountSettings(){
       <label class="field">Full name<input name="name" required maxlength="100"></label>
       <label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
       <label class="field">Role<select name="role" required><option>Staff</option><option>Elder</option><option>Admin</option></select></label>
-      <label class="field">Initial password<input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+      ${passwordField('Initial password','password','new-password')}
       <p class="muted">Use at least 12 characters. Share the password privately with the new user.</p>
       <p class="error" role="alert"></p><div><button class="button primary">Add User</button></div>
     </form>
   </section>`;
 }
-function render(first=false){if(state){const key=route();layout(key,pages[key]());document.title=routes[key][0]+' · ChurchCare';motion.shellIn(first);motion.pageIn();}}
+function render(first=false){if(state){const key=route();layout(key,pages[key]());if(key==='followups')syncFollowupSelection();document.title=routes[key][0]+' · ChurchCare';motion.shellIn(first);motion.pageIn();}}
 async function api(path,method='GET',data){
   const response=await fetch('/api/'+path,{method,headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
   const result=await response.json();
@@ -123,16 +135,53 @@ function closeModal(){motion.modalOut(()=>dialog.close());}
 function form(html,label){
   return `<form id="editor" class="stack">${html}<p class="error" role="alert"></p><div class="modal-actions">${btn('Cancel','close')}<button class="button primary">${label}</button></div></form>`;
 }
+function passwordField(label,name,autocomplete='current-password'){
+  const id='password-'+autocomplete+'-'+name;
+  return `<div class="field"><label for="${id}">${label}</label><div class="password-control">
+    <input id="${id}" name="${name}" type="password" required autocomplete="${autocomplete}" ${autocomplete==='new-password'?'minlength="12" maxlength="128"':''}>
+    <button type="button" class="plain-icon password-toggle" data-action="toggle-password" aria-controls="${id}" aria-label="Show ${label.toLowerCase()}" title="Show ${label.toLowerCase()}">${icon('eye',18)}</button>
+  </div></div>`;
+}
 const field=(label,name,value='',type='text',required=false)=>`<label class="field">${label}<input type="${type}" name="${name}" value="${esc(value)}" ${required?'required':''} ${type==='text'?'maxlength="250"':''}></label>`;
 function select(label,name,options,current){
   return `<label class="field">${label}<select name="${name}">${options.map(o=>{const [v,text]=Array.isArray(o)?o:[o,o];return `<option value="${esc(v)}" ${v===current?'selected':''}>${esc(text)}</option>`;}).join('')}</select></label>`;
 }
 const owners=(current)=>select('Assigned to','owner',[['','Unassigned'],...state.users.map(u=>[u.id,u.name])],current);
+function followupAssignees(current=''){
+  const option=(value,label)=>`<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`;
+  const accounts=state.users.map(user=>option(user.id,user.role ? user.name+' · '+user.role : user.name));
+  const members=[...state.members].sort((a,b)=>a.name.localeCompare(b.name)).map(person=>option('member:'+person.id,person.name));
+  return `<label class="field">Assigned to<select name="owner">${option('','Unassigned')}
+    <optgroup label="User accounts">${accounts.join('')}</optgroup>
+    <optgroup label="Member directory">${members.join('')}</optgroup>
+  </select></label>`;
+}
+function syncFollowupSelection(){
+  const boxes=[...root.querySelectorAll('[name="selected-followup"]')];
+  const visible=new Set(boxes.map(box=>box.value));
+  for(const id of selectedFollowups) if(!visible.has(id)) selectedFollowups.delete(id);
+  const selectAll=root.querySelector('#select-followups');
+  if(selectAll){
+    selectAll.checked=selectedFollowups.size===boxes.length;
+    selectAll.indeterminate=selectedFollowups.size>0 && !selectAll.checked;
+  }
+  const button=root.querySelector('[data-action="assign-followups"]');
+  button.disabled=selectedFollowups.size===0;
+  button.textContent=selectedFollowups.size ? `Assign selected (${selectedFollowups.size})` : 'Assign selected';
+}
 let edit;
+const memberStatuses=[
+  'MEMBER - Active',
+  'MEMBER - Inactive - In Transition',
+  'MEMBER - Inactive - Need to Confirm',
+  'MEMBER - Non Communicant',
+  'Pindah/Keluar',
+];
 function editMember(id){
   const m=member(id) || {};
+  const statusOptions=[['','Not specified'],...new Set([...memberStatuses,...(m.membershipStatus?[m.membershipStatus]:[])])];
   edit={kind:'member',id};
-  modal(id?'Edit Member':'Add Member',form(`<div class="form-grid">${field('Full name','name',m.name,'text',true)}${field('Birthday','birthday',m.birthday,'date')}${field('Email','email',m.email,'email')}${field('Phone','phone',m.phone,'tel')}${select('Status','status',['Active','New member','Inactive'],m.status || 'Active')}${owners(m.owner)}${field('Membership status','membershipStatus',m.membershipStatus)}${field('Gender','gender',m.gender)}${field('Joined','joined',m.joined,'date')}${field('Marital status','maritalStatus',m.maritalStatus)}${field('Address','address',m.address)}${field('Anniversary','anniversary',m.anniversary)}${field('Ministry','ministry',m.ministry)}</div>`,'Save Member'));
+  modal(id?'Edit Member':'Add Member',form(`<div class="form-grid">${field('Full name','name',m.name,'text',true)}${field('Birthday','birthday',m.birthday,'date')}${field('Email','email',m.email,'email')}${field('Phone','phone',m.phone,'tel')}${select('Activity status','status',['Active','New member','Inactive'],m.status || 'Active')}${owners(m.owner)}${select('Member status','membershipStatus',statusOptions,m.membershipStatus || '')}${field('Gender','gender',m.gender)}${field('Joined','joined',m.joined,'date')}${field('Marital status','maritalStatus',m.maritalStatus)}${field('Address','address',m.address)}${field('Anniversary','anniversary',m.anniversary)}${field('Ministry','ministry',m.ministry)}</div>`,'Save Member'));
 }
 function activity(id){
   const m=member(id);
@@ -143,7 +192,7 @@ function activity(id){
     ...state.followups.filter(f=>f.member===id).map(f=>({date:f.due,title:'Follow-up · '+status(f),note:f.reason+' · '+owner(f.owner)})),
   ].sort((a,b)=>b.date.localeCompare(a.date));
   const profile = [
-    ['Membership status',m.membershipStatus],['Gender',m.gender],['Joined',m.joined && date(m.joined,{year:'numeric',month:'short',day:'numeric'})],
+    ['Member status',m.membershipStatus],['Gender',m.gender],['Joined',m.joined && date(m.joined,{year:'numeric',month:'short',day:'numeric'})],
     ['Marital status',m.maritalStatus],['Address',m.address],['Anniversary',m.anniversary],['Ministry',m.ministry],
     ['Attendance (25 Oct–15 Nov 2026)',m.attendanceSnapshot==null?'':m.attendanceSnapshot+' of 4'],
     ['Last attended',m.lastAttendance && date(m.lastAttendance,{year:'numeric',month:'short',day:'numeric'})],
@@ -163,7 +212,7 @@ function task(id){
   if(!state.members.length){notify('Add a member before creating a follow-up.');return;}
   const f=state.followups.find(f=>f.id===id) || {};
   edit={kind:'task',id};
-  modal(id?'Edit Follow-up':'New Follow-up',form(`<div class="form-grid">${select('Member','member',state.members.map(m=>[m.id,m.name]),f.member)}${owners(f.owner || (id?'':state.members[0]?.owner || state.user.id))}${field('Follow up again','due',f.due || '', 'date')}${select('Priority','priority',[['','None'],'Prioritas','Sapa','Cek konteks'],f.priority)}${select('Contact status','contactStage',[['','Unset'],'Belum dihubungi','Sudah dihubungi','Sudah ketemu'],f.contactStage)}${field('Contact date','contacted',f.contacted,'date')}${field('Meeting date','met',f.met,'date')}${select('Status','status',['Open','In progress','Complete'],f.status==='Overdue'?'Open':f.status)}</div><label class="field">Reason<textarea name="reason" required maxlength="1000">${esc(f.reason)}</textarea></label>${field('Next step','nextStep',f.nextStep)}<label class="field">Conversation notes<textarea name="conversationNote" maxlength="5000">${esc(f.conversationNote)}</textarea></label>${f.context?`<p class="muted">Source context: ${esc(f.context)}</p>`:''}`,'Save Follow-up'));
+  modal(id?'Edit Follow-up':'New Follow-up',form(`<div class="form-grid">${select('Member','member',state.members.map(m=>[m.id,m.name]),f.member)}${followupAssignees(f.owner ?? (state.members[0]?.owner || state.user.id))}${field('Follow up again','due',f.due || '', 'date')}${select('Priority','priority',[['','None'],'Prioritas','Sapa','Cek konteks'],f.priority)}${select('Contact status','contactStage',[['','Unset'],'Belum dihubungi','Sudah dihubungi','Sudah ketemu'],f.contactStage)}${field('Contact date','contacted',f.contacted,'date')}${field('Meeting date','met',f.met,'date')}${select('Status','status',['Open','In progress','Complete'],f.status==='Overdue'?'Open':f.status)}</div><label class="field">Reason<textarea name="reason" required maxlength="1000">${esc(f.reason)}</textarea></label>${field('Next step','nextStep',f.nextStep)}<label class="field">Conversation notes<textarea name="conversationNote" maxlength="5000">${esc(f.conversationNote)}</textarea></label>${f.context?`<p class="muted">Source context: ${esc(f.context)}</p>`:''}`,'Save Follow-up'));
 }
 function interaction(id){
   edit={kind:'interaction',id};
@@ -224,12 +273,12 @@ async function push(enable){
   notify(enable?'Push enabled on this device.':'Push disabled on this device.');
 }
 function login(demo){
-  root.innerHTML=`<main class="login"><div class="glow glow-a"></div><div class="glow glow-b"></div><section class="card stack">${brand()}<h1>Sign in</h1><p class="muted">Sign in with your ChurchCare administrator account.</p><form id="login" class="stack">${field('Email','email','',demo ? 'text' : 'email',true)}${field('Password','password','','password',true)}<p class="error" role="alert"></p><button class="button primary">Sign In</button></form>${demo?'<p class="muted login-hint">Demo sign-in: email <strong>admin</strong>, password <strong>admin</strong>.</p>':''}</section></main>`;
+  root.innerHTML=`<main class="login"><div class="glow glow-a"></div><div class="glow glow-b"></div><section class="card stack">${brand()}<h1>Sign in</h1><p class="muted">Sign in with your ChurchCare account.</p><form id="login" class="stack">${field('Email','email','',demo ? 'text' : 'email',true)}${passwordField('Password','password')}<p class="error" role="alert"></p><button class="button primary">Sign In</button></form></section></main>`;
   root.querySelector('[name=email]').autocomplete='username';
-  root.querySelector('[name=password]').autocomplete='current-password';
   motion.loginIn();
 }
 async function showLogin(){
+  selectedFollowups.clear();
   state=null;
   let config={};
   try{config=await api('config');}catch{}
@@ -268,6 +317,16 @@ document.addEventListener('click',async event=>{
   if(!button)return;
   const {action,id=''}=button.dataset;
   try{
+    if(action==='toggle-password'){
+      const input=document.getElementById(button.getAttribute('aria-controls'));
+      const show=input.type==='password';
+      input.type=show?'text':'password';
+      const label=button.getAttribute('aria-label').replace(/^(Show|Hide) /,show?'Hide ':'Show ');
+      button.setAttribute('aria-label',label);
+      button.title=label;
+      button.innerHTML=icon(show?'eye-off':'eye',18);
+      return;
+    }
     if(action==='go'){if(dialog.open)closeModal();navigate(id);}
     if(action==='menu')toggleMenu();
     if(action==='close')closeModal();
@@ -277,6 +336,13 @@ document.addEventListener('click',async event=>{
     if(action==='task')task(id);
     if(action==='interaction')interaction(id);
     if(action==='profile')profile();
+    if(action==='assign-followups' && selectedFollowups.size){
+      const count=selectedFollowups.size;
+      modal('Assign follow-ups',`<form id="assign-followups" class="stack"><p>${count} ${count===1?'follow-up':'follow-ups'} selected</p>
+        ${followupAssignees()}<p class="error" role="alert"></p>
+        <div class="modal-actions">${btn('Cancel','close')}<button class="button primary">Assign</button></div>
+      </form>`);
+    }
     if(action==='notifications')notifications();
     if(action==='logout'){
       const registration=await navigator.serviceWorker?.getRegistration().catch(()=>null);
@@ -291,7 +357,7 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('submit',async event=>{
   const formNode=event.target;
-  if(!['editor','preferences','login','create-user'].includes(formNode.id))return;
+  if(!['editor','preferences','login','create-user','assign-followups','change-password'].includes(formNode.id))return;
   event.preventDefault();
   if(busy)return;
   busy=true;
@@ -303,6 +369,21 @@ document.addEventListener('submit',async event=>{
       await api('login','POST',Object.fromEntries(new FormData(formNode)));
       if(dialog.open)closeModal();
       await initialize(true);
+    }
+    if(formNode.id==='assign-followups'){
+      const ids=[...selectedFollowups];
+      const assigned=await api('followups/assign','PUT',{ids,owner:new FormData(formNode).get('owner'),version:state.version});
+      Object.assign(state,assigned);
+      state=await api('state');
+      selectedFollowups.clear();
+      closeModal();render();notify(ids.length===1?'Follow-up assignment saved.':`${ids.length} follow-up assignments saved.`);
+    }
+    if(formNode.id==='change-password'){
+      const {currentPassword,newPassword,confirmPassword}=Object.fromEntries(new FormData(formNode));
+      if(newPassword!==confirmPassword) throw Error('New passwords do not match.');
+      await api('password','PUT',{currentPassword,newPassword});
+      await showLogin();
+      notify('Password changed. Sign in with your new password.');
     }
     if(formNode.id==='create-user'){
       await api('users','POST',Object.fromEntries(new FormData(formNode)));
@@ -316,7 +397,9 @@ document.addEventListener('submit',async event=>{
       render();notify('Preferences saved.');
     }
   }catch(error){
-    if(error.status===409 && formNode.id!=='create-user') {
+    if(error.status===409 && formNode.id==='change-password'){
+      await showLogin();notify(error.message);
+    }else if(error.status===409 && formNode.id!=='create-user') {
       state=await api('state');
       closeModal();render();notify(error.message);
     }else{
@@ -335,14 +418,27 @@ document.addEventListener('input',event=>{if(event.target.id==='member-search')f
 document.addEventListener('change',event=>{
   if(event.target.id==='member-filter')filterMembers();
   if(event.target.id==='range'){range=Number(event.target.value);render();}
-  if(event.target.id==='followup-filter'){followupFilter=event.target.value;render();}
-  if(event.target.id==='my-tasks'){myTasks=event.target.checked;render();}
+  if(event.target.name==='selected-followup'){
+    if(event.target.checked) selectedFollowups.add(event.target.value);
+    else selectedFollowups.delete(event.target.value);
+    syncFollowupSelection();
+  }
+  if(event.target.id==='select-followups'){
+    selectedFollowups.clear();
+    for(const box of root.querySelectorAll('[name="selected-followup"]')){
+      box.checked=event.target.checked;
+      if(box.checked) selectedFollowups.add(box.value);
+    }
+    syncFollowupSelection();
+  }
+  if(event.target.id==='followup-filter'){selectedFollowups.clear();followupFilter=event.target.value;render();}
+  if(event.target.id==='my-tasks'){selectedFollowups.clear();myTasks=event.target.checked;render();}
   if(event.target.name==='member' && edit?.kind==='task' && !edit.id){
     event.target.form.elements.owner.value=member(event.target.value)?.owner || state.user.id;
   }
 });
 dialog.addEventListener('cancel',event=>{event.preventDefault();closeModal();});
-window.addEventListener('hashchange',transition);
+window.addEventListener('hashchange',()=>{selectedFollowups.clear();transition();});
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;if(route()==='settings')render();});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 motion.ready();

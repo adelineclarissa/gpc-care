@@ -12,6 +12,8 @@ const paths = {
   search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', close:'<path d="m6 6 12 12M18 6 6 18"/>', menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
   check:'<path d="m5 12 4 4L19 6"/>', clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   logout:'<path d="M11 4H4v16h7m-1-8h11m-4-4 4 4-4 4"/>', phone:'<path d="M4 3h4l2 5-3 2c2 3 4 5 7 7l2-3 5 2v4c0 4-9 0-13-4S0 3 4 3Z"/>',
+  eye:'<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
+  'eye-off':'<path d="m3 3 18 18M9.5 6.3A12 12 0 0 1 12 6c6.5 0 10 6 10 6a16 16 0 0 1-3.2 3.5M6.1 7.9A17 17 0 0 0 2 12s3.5 6 10 6a13 13 0 0 0 4.2-.7"/>',
   chevron:'<path d="m9 18 6-6-6-6"/>'
 };
 export const icon=(name,size=20)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;

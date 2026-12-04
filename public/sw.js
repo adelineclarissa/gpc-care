@@ -1,4 +1,4 @@
-const cacheName='churchcare-shell-v6';
+const cacheName='churchcare-shell-v10';
 const shell=['/','/styles.css','/app.js','/motion.js','/icons.js','/gsap.min.js','/manifest.webmanifest','/icon-192.png','/icon-512.png','/dm-sans.woff2','/manrope.woff2'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(shell)).then(()=>self.skipWaiting()));

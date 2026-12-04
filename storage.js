@@ -50,6 +50,7 @@ export async function openStorage(production, initialState) {
         role TEXT NOT NULL CHECK (role IN ('Admin','Elder','Staff')),
         password_hash TEXT NOT NULL
       )`);
+      await client.query('CREATE TABLE IF NOT EXISTS gpc_passwords (user_id TEXT PRIMARY KEY, credential TEXT NOT NULL)');
       await client.query('INSERT INTO gpc_data VALUES (1,0,$1) ON CONFLICT DO NOTHING', [initial]);
     } else if (!(await client.query('SELECT 1 FROM gpc_data WHERE id=1')).rowCount) {
       // Import once, during cutover. The source stays available for rollback.
@@ -75,7 +76,32 @@ export async function openStorage(production, initialState) {
     client.release();
   }
 
+  async function withCredentials(user, expected, operation) {
+    const connection = await pool.connect();
+    try {
+      await connection.query('BEGIN');
+      await connection.query('SELECT pg_advisory_xact_lock(481622020,hashtext($1))', [user]);
+      const row = (await connection.query('SELECT credential FROM gpc_passwords WHERE user_id=$1', [user])).rows[0];
+      const matches = (row?.credential ?? null) === expected;
+      if (matches) await operation(connection);
+      await connection.query('COMMIT');
+      return matches;
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
   return {
+    listPasswords: production ? async () => new Map((await pool.query(
+      'SELECT user_id,credential FROM gpc_passwords'
+    )).rows.map(row => [row.user_id,row.credential])) : undefined,
+    changePassword: production ? (user, expected, credential) => withCredentials(user, expected, async connection => {
+      await connection.query('INSERT INTO gpc_passwords VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET credential=excluded.credential', [user,credential]);
+      await connection.query('DELETE FROM gpc_sessions WHERE user_id=$1', [user]);
+    }) : undefined,
     listUsers: production ? async () => (await pool.query(
       'SELECT id,name,email,role,password_hash AS "passwordHash" FROM gpc_users ORDER BY name,id'
     )).rows : undefined,
@@ -86,9 +112,14 @@ export async function openStorage(production, initialState) {
     read: async () => (await pool.query('SELECT version,state FROM gpc_data WHERE id=1')).rows[0],
     write: async (state, version) => (await pool.query('UPDATE gpc_data SET state=$1,version=version+1 WHERE id=1 AND version=$2', [JSON.stringify(state), version])).rowCount,
     session: async (token, now) => (await pool.query('SELECT user_id AS "user" FROM gpc_sessions WHERE token=$1 AND expires>$2', [token, now])).rows[0],
-    saveSession: async (token, user, now, expires) => {
-      await pool.query('DELETE FROM gpc_sessions WHERE expires<=$1', [now]);
-      await pool.query('INSERT INTO gpc_sessions VALUES ($1,$2,$3)', [token, user, expires]);
+    saveSession: async (token, user, now, expires, expected) => {
+      const save = async connection => {
+        await connection.query('DELETE FROM gpc_sessions WHERE expires<=$1', [now]);
+        await connection.query('INSERT INTO gpc_sessions VALUES ($1,$2,$3)', [token,user,expires]);
+      };
+      if (production) return withCredentials(user, expected, save);
+      await save(pool);
+      return true;
     },
     deleteSession: token => pool.query('DELETE FROM gpc_sessions WHERE token=$1', [token]),
   };
