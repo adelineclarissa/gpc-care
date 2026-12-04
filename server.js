@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual, scryptSync, createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openStorage } from './storage.js';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,23 +9,36 @@ import { demo, empty } from './seed.js';
 const publicDir = join(dirname(fileURLToPath(import.meta.url)),'public');
 
 const production = Boolean(process.env.CRM_USERS);
+const roles = new Set(['Admin', 'Elder', 'Staff']);
 if (production && !/^https:\/\/[^/]+$/.test(process.env.CRM_ORIGIN || '')) throw Error('Set CRM_ORIGIN to the public HTTPS origin.');
 const demoAdmin = {id:'admin',name:'Admin',email:'admin',password:'admin'};
 const users = production ? JSON.parse(process.env.CRM_USERS) : [demoAdmin,...demo.users];
-if (production && (!Array.isArray(users) || !users.length || new Set(users.map(u => u.id)).size !== users.length || new Set(users.map(u => u.email?.toLowerCase())).size !== users.length || users.some(u => !u.id || !u.name || !u.email || typeof u.password !== 'string' || u.password.length < 12))) throw Error('CRM_USERS requires unique IDs and emails, names, and passwords of at least 12 characters.');
+if (production && (!Array.isArray(users) || !users.length || new Set(users.map(u => u.id)).size !== users.length || new Set(users.map(u => u.email?.toLowerCase())).size !== users.length || users.some(u => !u.id || !u.name || !u.email || (!/^[a-f0-9]{128}$/.test(u.passwordHash || '') && (typeof u.password !== 'string' || u.password.length < 12)) || (u.role !== undefined && !roles.has(u.role))))) throw Error('CRM_USERS requires unique IDs and emails, names, valid roles, and a password hash or a password of at least 12 characters.');
 const day = () => new Intl.DateTimeFormat('en-CA',{timeZone:process.env.CRM_TIMEZONE || 'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 process.umask(0o077);
-const db = new DatabaseSync(process.env.CRM_DB || (production ? 'churchcare.sqlite' : 'demo.sqlite'));
-db.exec('CREATE TABLE IF NOT EXISTS app_mode (id INTEGER PRIMARY KEY, production INTEGER NOT NULL)');
-db.prepare('INSERT OR IGNORE INTO app_mode VALUES (1,?)').run(Number(production));
-if (db.prepare('SELECT production FROM app_mode WHERE id=1').get().production !== Number(production)) throw Error('Use separate database files for demo and production.');
-db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS data (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user TEXT NOT NULL, expires INTEGER NOT NULL);');
-db.prepare('INSERT OR IGNORE INTO data VALUES (1,0,?)').run(JSON.stringify(production ? empty : demo));
-const read = () => db.prepare('SELECT version,state FROM data WHERE id=1').get();
-const write = (state,version) => db.prepare('UPDATE data SET state=?,version=version+1 WHERE id=1 AND version=?').run(JSON.stringify(state),version).changes;
-const update = fn => {const row=read(), state=JSON.parse(row.state); fn(state); write(state,row.version);};
+const storage = await openStorage(production, production ? empty : demo);
+const { read, write } = storage;
+const conflict = () => fail('Someone updated the records. Reload and try again.',409);
+const update = async fn => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await read(), state = JSON.parse(row.state);
+    fn(state);
+    if (await write(state,row.version)) return;
+  }
+  conflict();
+};
 const digest = token => createHash('sha256').update(token).digest('hex');
-const authUsers = users.map(u => ({id:u.id,name:u.name,email:u.email,hash:u.password && scryptSync(u.password,u.id,64)}));
+const configuredUsers = users.map(u => ({
+  id: u.id, name: u.name, email: u.email, role: u.role ?? 'Admin',
+  hash: u.passwordHash ? Buffer.from(u.passwordHash, 'hex') : u.password && scryptSync(u.password, u.id, 64),
+}));
+async function listAuthUsers() {
+  if (!storage.listUsers) return configuredUsers;
+  const managed = await storage.listUsers();
+  return configuredUsers.concat(managed.map(({passwordHash,...user}) => ({
+    ...user, hash: Buffer.from(passwordHash, 'hex'),
+  })));
+}
 const vapid = process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY;
 const webpush = vapid ? (await import('web-push')).default : null;
 if(vapid) webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:admin@example.com',process.env.VAPID_PUBLIC_KEY,process.env.VAPID_PRIVATE_KEY);
@@ -38,7 +51,7 @@ async function body(req){
   for await(const chunk of req){data+=chunk;if(data.length>500000)fail('Request too large.',413);}
   try{return JSON.parse(data);}catch{fail('Invalid request.');}
 }
-function validate(data, state){
+function validate(data, state, users){
   if(!data || ['members','attendance','followups','interactions'].some(key=>!Array.isArray(data[key]))) fail('Invalid church records.');
   const date = value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
   const str = (value,max=250)=>typeof value==='string' && value.length<=max;
@@ -61,7 +74,8 @@ createServer(async(req,res)=>{
   try{
     const path=new URL(req.url,'http://localhost').pathname;
     const token=req.headers.cookie?.match(/(?:^|;\s*)crm=([a-f0-9]{64})(?:;|$)/)?.[1];
-    const session=token && db.prepare('SELECT user FROM sessions WHERE token=? AND expires>?').get(digest(token),Date.now());
+    const session=token && await storage.session(digest(token),Date.now());
+    const authUsers = (session || (path==='/api/login' && req.method==='POST')) ? await listAuthUsers() : [];
     const user=authUsers.find(u=>u.id===session?.user);
     if(path.startsWith('/api/') && req.method!=='GET' && req.headers.origin){
       if(req.headers.origin !== (process.env.CRM_ORIGIN || ('http://'+req.headers.host)) && (production || req.headers['sec-fetch-site']!=='same-origin')) fail('Invalid origin.',403);
@@ -80,35 +94,50 @@ createServer(async(req,res)=>{
       if(!candidate || !candidate.hash || !timingSafeEqual(hash,candidate.hash)) fail('Invalid email or password.',401);
       attempts.delete(key);
       const newToken=randomBytes(32).toString('hex');
-      db.prepare('DELETE FROM sessions WHERE expires<=?').run(now);
-      db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(digest(newToken),candidate.id,now+604800000);
+      await storage.saveSession(digest(newToken),candidate.id,now,now+604800000);
       res.setHeader('Set-Cookie','crm='+newToken+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800'+(production?'; Secure':''));
       return json(200,{ok:true});
     }
     if(path==='/api/config' && req.method==='GET') return json(200,{demo:!production});
     if(path.startsWith('/api/') && !user) fail('Sign in to continue.',401);
     if(path==='/api/logout' && req.method==='POST'){
-      if(token) db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token));
+      if(token) await storage.deleteSession(digest(token));
       res.setHeader('Set-Cookie','crm=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+(production?'; Secure':''));
       return json(200,{ok:true});
     }
+    if(path==='/api/users' && req.method==='POST'){
+      if(user.role!=='Admin' || !storage.createUser) fail('Only administrators can add accounts.',403);
+      const input = await body(req);
+      const name = typeof input?.name==='string' ? input.name.trim() : '';
+      const email = typeof input?.email==='string' ? input.email.trim().toLowerCase() : '';
+      const { role, password } = input ?? {};
+      if(!name || name.length>100 || email.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !roles.has(role)
+        || typeof password!=='string' || password.length<12 || password.length>128) {
+        fail('Enter a name, a valid email, a role, and a password with 12–128 characters.');
+      }
+      if(authUsers.some(account=>account.email?.toLowerCase()===email || account.id.toLowerCase()===email)) fail('That email already has an account.',409);
+      const id = randomBytes(16).toString('hex');
+      const passwordHash = scryptSync(password,id,64).toString('hex');
+      if(!await storage.createUser({id,name,email,role,passwordHash})) fail('That email already has an account.',409);
+      return json(201,{id,name,email,role});
+    }
     if(path==='/api/state' && req.method==='GET'){
-      const row=read(), {subscriptions,preferences,alerts,...records}=JSON.parse(row.state);
-      return json(200,{...records,version:row.version,users:authUsers.map(({id,name})=>({id,name})),user:{id:user.id,name:user.name},
-        demo:!production,today:day(),vapid:vapid ? process.env.VAPID_PUBLIC_KEY : null,telegramAvailable:!!process.env.TELEGRAM_BOT_TOKEN,
+      const row=await read(), {subscriptions,preferences,alerts,...records}=JSON.parse(row.state);
+      return json(200,{...records,version:row.version,users:authUsers.map(({id,name,role})=>({id,name,role})),user:{id:user.id,name:user.name,role:user.role},
+        demo:!production,canCreateUsers:user.role==='Admin' && Boolean(storage.createUser),today:day(),vapid:vapid ? process.env.VAPID_PUBLIC_KEY : null,telegramAvailable:!!process.env.TELEGRAM_BOT_TOKEN,
         preferences:{birthdays:true,inactivity:true,followups:true,telegram:'',...preferences[user.id]}});
     }
     if(path==='/api/state' && req.method==='PUT'){
-      const incoming=await body(req), row=read(), state=JSON.parse(row.state);
-      if(incoming.version!==row.version) fail('Someone updated the records. Reload and try again.',409);
-      validate(incoming,state);
-      write(state,row.version);
+      const incoming=await body(req), row=await read(), state=JSON.parse(row.state);
+      if(incoming.version!==row.version) conflict();
+      validate(incoming,state,authUsers);
+      if(!await write(state,row.version)) conflict();
       return json(200,{version:row.version+1});
     }
     if(path==='/api/preferences' && req.method==='PUT'){
       const p=await body(req);
       if(['birthdays','inactivity','followups'].some(k=>typeof p[k]!=='boolean') || typeof p.telegram!=='string' || !/^(|[1-9]\d{0,17})$/.test(p.telegram)) fail('Enter a valid private Telegram chat ID.');
-      update(s=>{s.preferences[user.id]={birthdays:p.birthdays,inactivity:p.inactivity,followups:p.followups,telegram:p.telegram};});
+      await update(s=>{s.preferences[user.id]={birthdays:p.birthdays,inactivity:p.inactivity,followups:p.followups,telegram:p.telegram};});
       return json(200,{ok:true});
     }
     if(path==='/api/push' && (req.method==='PUT' || req.method==='DELETE')){
@@ -117,7 +146,7 @@ createServer(async(req,res)=>{
       const url=new URL(sub.endpoint);
       if(url.protocol!=='https:' || url.port || url.username || url.password || !/^(?:fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|(?:[a-z0-9-]+\.)?push\.apple\.com)$/.test(url.hostname)) fail('Unsupported push service.');
       if(req.method==='PUT' && (!vapid || !/^[\w-]{87}$/.test(sub.keys?.p256dh || '') || !/^[\w-]{22}$/.test(sub.keys?.auth || ''))) fail('Push is unavailable or the subscription is invalid.');
-      update(s=>{
+      await update(s=>{
         for(const [id,list] of Object.entries(s.subscriptions)){
           if(req.method==='PUT' || id===user.id) s.subscriptions[id]=list.filter(item=>item.endpoint!==sub.endpoint);
         }
@@ -154,10 +183,11 @@ async function scan(){
   if(scanning || !production) return;
   scanning=true;
   try{
-    const state=JSON.parse(read().state), today=day();
+    const state=JSON.parse((await read()).state), today=day();
+    const authUsers = await listAuthUsers();
     for(const alert of pendingAlerts(state,today)){
       if(alert.member && !state.alerts['task:'+alert.key]){
-        update(s=>{
+        await update(s=>{
           if(!s.followups.some(f=>f.member===alert.member && f.reason==='Missed 3 services' && f.status!=='Complete')){
             s.followups.push({id:randomBytes(12).toString('hex'),member:alert.member,owner:alert.owner,due:today,reason:'Missed 3 services',status:'Open'});
           }
@@ -172,7 +202,7 @@ async function scan(){
         for(const sub of vapid ? state.subscriptions[user.id] || [] : []){
           try{await webpush.sendNotification(sub,JSON.stringify({title:alert.title,body:message,tag:alert.key}),{timeout:10000,TTL:3600});delivered=true;}
           catch(error){
-            if([404,410].includes(error.statusCode)) update(s=>{s.subscriptions[user.id]=(s.subscriptions[user.id] || []).filter(item=>item.endpoint!==sub.endpoint);});
+            if([404,410].includes(error.statusCode)) await update(s=>{s.subscriptions[user.id]=(s.subscriptions[user.id] || []).filter(item=>item.endpoint!==sub.endpoint);});
           }
         }
         if(!delivered && p.telegram && process.env.TELEGRAM_BOT_TOKEN){
@@ -181,7 +211,7 @@ async function scan(){
             delivered=response.ok;
           }catch{}
         }
-        if(delivered) update(s=>{s.alerts[key]=today;});
+        if(delivered) await update(s=>{s.alerts[key]=today;});
       }
     }
   }catch(error){console.error('Alert scan failed:',error.message);}

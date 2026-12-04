@@ -22,13 +22,19 @@ const avatar=(person={})=>{
 const btn=(label,action,symbol='',kind='button',id='')=>`<button type="button" class="${kind}" data-action="${action}" data-id="${esc(id)}">${symbol?icon(symbol,16):''}${esc(label)}</button>`;
 const personLink=m=>m ? `<button type="button" class="person-link" data-action="member" data-id="${esc(m.id)}">${esc(m.name)}</button>` : 'Unknown member';
 const brand=()=>`<div class="brand"><span class="brand-icon">${icon('church',22)}</span><div><strong>ChurchCare</strong><small>Church Management</small></div></div>`;
-const pageTitle=(title,subtitle,action='',extra='')=>`<div class="page-title"><div>${extra}<h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div>${action}</div>`;
+const pageTitle=(title,subtitle,action='',extra='')=>`<header class="page-title">
+  ${extra}<div class="page-heading">
+    <button type="button" class="icon-button mobile-menu" aria-label="Open navigation" data-action="menu">${icon('menu',18)}</button>
+    <h1>${esc(title)}</h1>
+    <div class="header-actions">${action}<button type="button" class="icon-button" data-action="notifications" aria-label="Notifications">${icon('bell',18)}${openTasks().length||birthdays(7).length?'<i class="bell-dot"></i>':''}</button></div>
+  </div><p>${esc(subtitle)}</p>
+</header>`;
 const empty=message=>`<p class="empty">${esc(message)}</p>`;
 const menu=(keys,label,current)=>`<div class="nav-group"><div class="nav-caption">${label}</div>${keys.map(key=>`<button class="nav-item ${key===current?'active':''}" ${key===current?'aria-current="page"':''} data-action="go" data-id="${key}">${icon(routes[key][1],18)}${routes[key][0]}</button>`).join('')}</div>`;
 const route=()=>Object.hasOwn(routes,location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
 function navigate(key){if(route()===key) render();else location.hash=key;}
 function layout(key,html){
-  root.innerHTML=`<div class="layout"><button class="overlay" data-action="menu" aria-label="Close navigation"></button><aside class="sidebar">${brand()}<nav aria-label="Main navigation">${menu(['dashboard','members','attendance','followups','birthdays'],'WORKSPACE',key)}${menu(['settings'],'PREFERENCES',key)}</nav><div class="sidebar-footer"><button class="profile" data-action="profile">${avatar(state.user)}<span><strong>${esc(state.user.name)}</strong><small>Administrator</small></span>${icon('down',15)}</button></div></aside><div class="main"><header class="topbar"><div class="crumb"><button class="icon-button mobile-menu" aria-label="Open navigation" data-action="menu">${icon('menu',18)}</button><span>Workspace</span>${icon('chevron',14)}<strong>${routes[key][0]}</strong></div><div class="header-actions"><button class="icon-button" data-action="notifications" aria-label="Notifications">${icon('bell',18)}${openTasks().length||birthdays(7).length?'<i class="bell-dot"></i>':''}</button></div></header><main class="content">${html}</main></div></div>`;
+  root.innerHTML=`<div class="layout"><button class="overlay" data-action="menu" aria-label="Close navigation"></button><aside class="sidebar">${brand()}<nav aria-label="Main navigation">${menu(['dashboard','members','attendance','followups','birthdays'],'WORKSPACE',key)}${menu(['settings'],'PREFERENCES',key)}</nav><div class="sidebar-footer"><button class="profile" data-action="profile">${avatar(state.user)}<span><strong>${esc(state.user.name)}</strong><small>${esc(state.user.role)}</small></span>${icon('down',15)}</button></div></aside><div class="main"><main class="content">${html}</main></div></div>`;
 }
 function birthdays(days){
   const today=new Date(state.today+'T12:00:00Z');
@@ -81,8 +87,21 @@ const pages={
   attendance:()=>pageTitle('Attendance','Record and review weekly attendance.',btn('Record Attendance','record','plus','button primary'))+`<section class="card table-card"><div class="card-header"><h2>Service history</h2></div>${state.attendance.length?`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Service</th><th>Present</th><th></th></tr></thead><tbody>${sorted().reverse().map(a=>`<tr><td>${date(a.date,{year:'numeric',month:'short',day:'numeric'})}</td><td>${esc(a.label)}</td><td>${count(a)}</td><td>${btn('Edit','record','','button',a.date)}</td></tr>`).join('')}</tbody></table></div>`:empty('No services have been recorded.')}</section>`,
   followups:()=>pageTitle('Follow-ups','Assign and track pastoral care across your team.',btn('New Follow-up','task','plus','button primary'))+`<section class="card"><div class="toolbar"><label class="check-row"><input id="my-tasks" type="checkbox" ${myTasks?'checked':''}> Assigned to me</label></div>${followupRows([...state.followups].filter(f=>!myTasks||f.owner===state.user.id).sort((a,b)=>Number(a.status==='Complete')-Number(b.status==='Complete') || a.due.localeCompare(b.due)))}</section>`,
   birthdays:()=>pageTitle('Birthdays','See upcoming birthdays for your church members.')+`<section class="card table-card"><div class="card-header"><h2>Next 12 months</h2></div>${birthdayRows(birthdays(365))}</section>`,
-  settings:()=>pageTitle('Settings','Manage notifications for your account.')+`<div class="stack settings-grid"><section class="card panel stack"><div><h2>Push notifications</h2><p class="muted">Enable push on each device you want to use. On iPhone or iPad, add ChurchCare to your Home Screen from Safari, then open it there.</p></div><div><button class="button primary" data-action="push-enable">Enable on this device</button> <button class="button" data-action="push-disable">Disable on this device</button></div>${installPrompt?btn('Install ChurchCare','install') : ''}</section><section class="card panel"><h2>Reminder preferences</h2><form id="preferences" class="stack"><div>${[['birthdays','Birthday reminders'],['inactivity','Inactivity alerts'],['followups','Follow-up due dates']].map(([key,label])=>`<label class="check-row"><input type="checkbox" name="${key}" ${state.preferences[key]?'checked':''}> ${label}</label>`).join('')}</div><label class="field">Telegram fallback chat ID<input name="telegram" inputmode="numeric" value="${esc(state.preferences.telegram)}" ${state.telegramAvailable?'':'disabled'} placeholder="${state.telegramAvailable?'Private chat ID':'Telegram is not configured'}"></label><p class="muted">When push delivery fails or no device is subscribed, ChurchCare can send your reminder to a private Telegram chat.</p><div><button class="button primary">Save Preferences</button></div></form></section></div>`
+  settings:()=>pageTitle('Settings',state.canCreateUsers?'Manage user accounts and notifications.':'Manage notifications for your account.')+`<div class="stack settings-grid">${state.canCreateUsers?accountSettings():''}<section class="card panel stack"><div><h2>Push notifications</h2><p class="muted">Enable push on each device you want to use. On iPhone or iPad, add ChurchCare to your Home Screen from Safari, then open it there.</p></div><div><button class="button primary" data-action="push-enable">Enable on this device</button> <button class="button" data-action="push-disable">Disable on this device</button></div>${installPrompt?btn('Install ChurchCare','install') : ''}</section><section class="card panel"><h2>Reminder preferences</h2><form id="preferences" class="stack"><div>${[['birthdays','Birthday reminders'],['inactivity','Inactivity alerts'],['followups','Follow-up due dates']].map(([key,label])=>`<label class="check-row"><input type="checkbox" name="${key}" ${state.preferences[key]?'checked':''}> ${label}</label>`).join('')}</div><label class="field">Telegram fallback chat ID<input name="telegram" inputmode="numeric" value="${esc(state.preferences.telegram)}" ${state.telegramAvailable?'':'disabled'} placeholder="${state.telegramAvailable?'Private chat ID':'Telegram is not configured'}"></label><p class="muted">When push delivery fails or no device is subscribed, ChurchCare can send your reminder to a private Telegram chat.</p><div><button class="button primary">Save Preferences</button></div></form></section></div>`
 };
+function accountSettings(){
+  return `<section class="card panel stack"><h2>User accounts</h2>
+    <ul class="account-list">${state.users.map(user=>`<li>${esc(user.name)} <span class="muted">${esc(user.role)}</span></li>`).join('')}</ul>
+    <form id="create-user" class="stack">
+      <label class="field">Full name<input name="name" required maxlength="100"></label>
+      <label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
+      <label class="field">Role<select name="role" required><option>Staff</option><option>Elder</option><option>Admin</option></select></label>
+      <label class="field">Initial password<input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+      <p class="muted">Use at least 12 characters. Share the password privately with the new user.</p>
+      <p class="error" role="alert"></p><div><button class="button primary">Add User</button></div>
+    </form>
+  </section>`;
+}
 function render(first=false){if(state){const key=route();layout(key,pages[key]());document.title=routes[key][0]+' · ChurchCare';motion.shellIn(first);motion.pageIn();}}
 async function api(path,method='GET',data){
   const response=await fetch('/api/'+path,{method,headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
@@ -172,7 +191,7 @@ async function saveEditor(formNode){
   notify('Changes saved.');
 }
 function profile(){
-  modal(state.user.name,`<div class="stack"><p class="muted">Administrator</p>${btn('Sign Out','logout','logout')}${btn('Notification Settings','go','settings','button','settings')}</div>`);
+  modal(state.user.name,`<div class="stack"><p class="muted">${esc(state.user.role)}</p>${btn('Sign Out','logout','logout')}${btn('Notification Settings','go','settings','button','settings')}</div>`);
 }
 function notifications(){
   const f=openTasks().filter(f=>!f.owner||f.owner===state.user.id);
@@ -263,7 +282,7 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('submit',async event=>{
   const formNode=event.target;
-  if(!['editor','preferences','login'].includes(formNode.id))return;
+  if(!['editor','preferences','login','create-user'].includes(formNode.id))return;
   event.preventDefault();
   if(busy)return;
   busy=true;
@@ -276,6 +295,11 @@ document.addEventListener('submit',async event=>{
       if(dialog.open)closeModal();
       await initialize(true);
     }
+    if(formNode.id==='create-user'){
+      await api('users','POST',Object.fromEntries(new FormData(formNode)));
+      state=await api('state');
+      render();notify('User account created.');
+    }
     if(formNode.id==='preferences'){
       const values=new FormData(formNode), preferences={telegram:values.get('telegram')?.trim() || '',birthdays:values.has('birthdays'),inactivity:values.has('inactivity'),followups:values.has('followups')};
       await api('preferences','PUT',preferences);
@@ -283,7 +307,7 @@ document.addEventListener('submit',async event=>{
       render();notify('Preferences saved.');
     }
   }catch(error){
-    if(error.status===409) {
+    if(error.status===409 && formNode.id!=='create-user') {
       state=await api('state');
       closeModal();render();notify(error.message);
     }else{

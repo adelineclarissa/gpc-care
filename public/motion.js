@@ -28,9 +28,8 @@ export function ready(){
 export function shellIn(first){
   const gsap = window.gsap; if(!gsap) return;
   const sidebar = document.querySelector('.sidebar');
-  const topbar = document.querySelector('.topbar');
   if(reduced()){
-    gsap.set([sidebar, topbar, '.sidebar-footer', '.header-actions'], { clearProps: 'all' });
+    gsap.set([sidebar, '.sidebar-footer', '.header-actions'], { clearProps: 'all' });
     navIndicator(false);
     return;
   }
@@ -40,7 +39,6 @@ export function shellIn(first){
       .from('.brand', { y: -6, opacity: 0, duration: .7 }, .14)
       .from('.nav-group', { x: -8, opacity: 0, duration: .8, stagger: .1 }, .22)
       .from('.sidebar-footer', { y: 8, opacity: 0, duration: .8 }, .36)
-      .from(topbar, { y: -8, opacity: 0, duration: .7 }, .08)
       .from('.header-actions', { opacity: 0, duration: .7 }, .32);
   }
   navIndicator(!first);
