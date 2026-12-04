@@ -61,8 +61,15 @@ function validate(data, state, users){
   if(data.members.some(m=>!m || !id(m.id) || !str(m.name) || !m.name.trim() || !str(m.email) || !str(m.phone) || !date(m.created) || (m.birthday!=='' && !date(m.birthday)) || !owner(m.owner) || !['Active','New member','Inactive'].includes(m.status)) || !unique(data.members.map(m=>m.id))) fail('Check member details.');
   const members=new Set(data.members.map(m=>m.id));
   if(data.attendance.some(a=>!a || !date(a.date) || a.date>day() || !str(a.label) || !a.label.trim() || !Array.isArray(a.present) || !unique(a.present) || a.present.some(m=>!members.has(m)) || (a.sample!==undefined && (production || !Number.isInteger(a.sample) || a.sample<0))) || !unique(data.attendance.map(a=>a.date))) fail('Check attendance details.');
-  if(data.followups.some(f=>!f || !id(f.id) || !members.has(f.member) || !str(f.reason,1000) || !f.reason.trim() || !owner(f.owner) || !date(f.due) || !['Open','In progress','Complete','Overdue'].includes(f.status)) || !unique(data.followups.map(f=>f.id))) fail('Check follow-up details.');
+  if(data.followups.some(f=>!f || !id(f.id) || !members.has(f.member) || !str(f.reason,1000) || !f.reason.trim() || !owner(f.owner) || (f.due!=='' && !date(f.due)) || !['Open','In progress','Complete','Overdue'].includes(f.status)) || !unique(data.followups.map(f=>f.id))) fail('Check follow-up details.');
   if(data.interactions.some(i=>!i || !id(i.id) || !members.has(i.member) || !str(i.note,5000) || !i.note.trim() || !['Call','Message','Visit','Other'].includes(i.type) || !date(i.date) || !id(i.author) || (!owner(i.author) && !state.interactions.some(old=>old.id===i.id && old.author===i.author))) || !unique(data.interactions.map(i=>i.id))) fail('Check interaction details.');
+  const optionalText = (record, fields) => fields.every(key=>record[key]===undefined || str(record[key],5000));
+  const optionalDates = (record, fields) => fields.every(key=>record[key]===undefined || record[key]==='' || date(record[key]));
+  const snapshot = value=>value==null || (Number.isInteger(value) && value>=0 && value<=4);
+  if(data.members.some(m=>!optionalText(m,['gender','membershipStatus','maritalStatus','ministry','address','anniversary','sourceFollowupStatus','sourceNote'])
+    || !optionalDates(m,['joined','lastAttendance','regularLastAttendance','profileLastAttendance']) || !snapshot(m.attendanceSnapshot))) fail('Check member profile details.');
+  if(data.followups.some(f=>!optionalText(f,['priority','contactStage','nextStep','conversationNote','context'])
+    || !optionalDates(f,['contacted','met','lastAttendance']) || !snapshot(f.attendanceSnapshot))) fail('Check tracker details.');
   for(const key of ['members','attendance','followups','interactions']) state[key]=data[key];
 }
 createServer(async(req,res)=>{
@@ -174,7 +181,7 @@ function pendingAlerts(state,today){
     }
   }
   for(const f of state.followups){
-    if(f.due<=today && f.status!=='Complete') result.push({kind:'followups',key:'followup:'+f.id+':'+f.due,owner:f.owner,title:'Follow-up due'});
+    if(f.due && f.due<=today && f.status!=='Complete') result.push({kind:'followups',key:'followup:'+f.id+':'+f.due,owner:f.owner,title:'Follow-up due'});
   }
   return result;
 }
