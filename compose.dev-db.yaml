@@ -1,0 +1,20 @@
+name: gpc-care-dev
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: churchcare_dev
+      POSTGRES_USER: churchcare_dev
+      POSTGRES_PASSWORD: churchcare_dev
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "churchcare_dev", "-d", "churchcare_dev"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - dev-db:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+volumes:
+  dev-db:

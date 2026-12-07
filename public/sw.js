@@ -1,4 +1,4 @@
-const cacheName='churchcare-shell-v29';
+const cacheName='churchcare-shell-v55';
 const shell=['/','/styles.css','/app.js','/motion.js','/icons.js','/gsap.min.js','/manifest.webmanifest','/icon-192.png','/icon-512.png','/dm-sans.woff2','/manrope.woff2'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(shell)).then(()=>self.skipWaiting()));
@@ -14,8 +14,8 @@ self.addEventListener('fetch',event=>{
 self.addEventListener('push',event=>{
   let payload={};
   try{payload=event.data?.json() || {};}catch{}
-  event.waitUntil(self.registration.showNotification(payload.title || 'ChurchCare',{
-    body:payload.body || 'Open ChurchCare for details.',tag:payload.tag,icon:'/icon-192.png'
+  event.waitUntil(self.registration.showNotification(payload.title || 'GPC Care',{
+    body:payload.body || 'Open GPC Care for details.',tag:payload.tag,icon:'/icon-192.png'
   }));
 });
 self.addEventListener('notificationclick',event=>{

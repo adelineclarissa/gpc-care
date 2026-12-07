@@ -25,12 +25,15 @@ export function ready(){
 
 // ---------------------------------------------------------------- shell / page
 
+let previousNavItem;
 export function shellIn(first){
   const gsap = window.gsap; if(!gsap) return;
   const sidebar = document.querySelector('.sidebar');
+  const active = sidebar?.querySelector('.nav-item.active');
+  if(active && (first || previousNavItem !== active.dataset.id))active.classList.add('nav-item-enter');
+  previousNavItem = active?.dataset.id;
   if(reduced()){
     gsap.set([sidebar, '.sidebar-footer', '.header-actions'], { clearProps: 'all' });
-    navIndicator(false);
     return;
   }
   if(first){
@@ -41,30 +44,7 @@ export function shellIn(first){
       .from('.sidebar-footer', { y: 8, opacity: 0, duration: .8 }, .36)
       .from('.header-actions', { opacity: 0, duration: .7 }, .32);
   }
-  navIndicator(!first);
   pulseBell();
-}
-
-// Sliding accent bar next to the active nav item. The height is applied
-// instantly and only the transform is tweened — animating `height` reflows the
-// whole nav on every frame, which is exactly what makes this bar look jittery.
-export function navIndicator(animate){
-  const gsap = window.gsap; if(!gsap) return;
-  const nav = document.querySelector('.sidebar nav');
-  const active = document.querySelector('.nav-item.active');
-  if(!nav || !active) return;
-  let bar = nav.querySelector('.nav-indicator');
-  if(!bar){
-    bar = document.createElement('span');
-    bar.className = 'nav-indicator';
-    nav.appendChild(bar);
-  }
-  const y = active.offsetTop + 6;
-  const height = active.offsetHeight - 12;
-  if(reduced() || !animate){ gsap.set(bar, { height, y, opacity: 1 }); return; }
-  const resizing = bar.style.height !== `${height}px`;
-  if(resizing) gsap.set(bar, { height });
-  gsap.to(bar, { y, opacity: 1, duration: resizing ? .3 : .6, ease: GLIDE, overwrite: 'auto' });
 }
 
 // Fade the outgoing page out as one unit. A very small drift keeps it from

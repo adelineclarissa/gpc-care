@@ -1,15 +1,15 @@
 export const demo = {
   users: [{id:'grace',name:'Grace Wilson'}, {id:'daniel',name:'Daniel Brooks'}, {id:'sarah',name:'Sarah Mitchell'}],
   members: [
-    ['olivia','Olivia Bennett','1988-11-21','Active','grace','#efe6fa','#745396'],
-    ['james','James Walker','1991-11-24','Active','daniel','#e1eee7','#32775d'],
-    ['sophia','Sophia Chen','1995-11-27','New member','sarah','#faecde','#a55c38'],
-    ['michael','Michael Thompson','1985-06-12','Active','grace','#e3edfa','#4e6a9a'],
-    ['emily','Emily Rodriguez','1990-04-03','New member','sarah','#fae7e8','#a84f61'],
-    ['robert','Robert Hayes','1966-02-15','Active','daniel','#e1eee7','#32775d'],
-    ['ava','Ava Johnson','1998-10-23','Active','grace','#efe6fa','#745396'],
-    ['noah','Noah Williams','1996-09-14','Active','sarah','#e3edfa','#4e6a9a'],
-  ].map(([id,name,birthday,status,owner,bg,ink])=>({id,name,birthday,status,owner,bg,ink,email:name.toLowerCase().replace(' ','.')+'@example.com',phone:'',created:'2026-09-01'})),
+    ['olivia','Olivia Bennett','1988-11-21','MEMBER - Active','grace','#efe6fa','#745396'],
+    ['james','James Walker','1991-11-24','MEMBER - Active','daniel','#e1eee7','#32775d'],
+    ['sophia','Sophia Chen','1995-11-27','NON MEMBER - NEW','sarah','#faecde','#a55c38'],
+    ['michael','Michael Thompson','1985-06-12','MEMBER - Active','grace','#e3edfa','#4e6a9a'],
+    ['emily','Emily Rodriguez','1990-04-03','NON MEMBER - NEW','sarah','#fae7e8','#a84f61'],
+    ['robert','Robert Hayes','1966-02-15','MEMBER - Active','daniel','#e1eee7','#32775d'],
+    ['ava','Ava Johnson','1998-10-23','MEMBER - Active','grace','#efe6fa','#745396'],
+    ['noah','Noah Williams','1996-09-14','MEMBER - Active','sarah','#e3edfa','#4e6a9a'],
+  ].map(([id,name,birthday,membershipStatus,owner,bg,ink])=>({id,name,birthday,membershipStatus,owner,bg,ink,email:name.toLowerCase().replace(' ','.')+'@example.com',phone:'',created:'2026-09-01'})),
   attendance: [
     {date:'2026-10-25',label:'Sunday Service',present:[],sample:58},
     {date:'2026-11-01',label:'Sunday Service',present:[],sample:66},
@@ -28,7 +28,7 @@ const familyNames = ['Reed','Morgan','Baker','Rivera','Parker','Ellis','Sullivan
 for (const first of givenNames) {
   for (const last of familyNames) {
     const name = first + ' ' + last;
-    demo.members.push({id:name.toLowerCase().replace(' ','-'),name,birthday:'',status:'Active',owner:'',email:'',phone:'',created:'2026-09-01'});
+    demo.members.push({id:name.toLowerCase().replace(' ','-'),name,birthday:'',membershipStatus:'MEMBER - Active',owner:'',email:'',phone:'',created:'2026-09-01'});
   }
 }
 for(const service of demo.attendance){

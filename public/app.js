@@ -3,20 +3,19 @@ import * as motion from './motion.js';
 
 const root=document.querySelector('#app');
 const dialog=document.querySelector('#dialog');
-const selectedFollowups=new Set();
 let memberQuery='';
 let followupQuery='';
+let followupSort='conversation', followupDirection=-1;
 let memberFilters={};
 const memberFilterLabel=()=>{
   const count=Object.values(memberFilters).filter(Boolean).length;
   return count ? `Filters (${count})` : 'Filters';
 };
 const routes={dashboard:['Dashboard','dashboard'],members:['Members','users'],attendance:['Attendance','checklist'],followups:['Follow-ups','heart'],birthdays:['Birthdays','cake'],calendar:['Calendar','calendar'],settings:['Settings','settings']};
-const memberOptionKeys=['gender','maritalStatus','status','membershipStatus'];
+const memberOptionKeys=['gender','maritalStatus','membershipStatus'];
 const defaultMemberOptions={
   gender:['Male','Female'],
   maritalStatus:['Single','Menikah','Cerai','Janda/duda'],
-  status:['Active','New member','Inactive'],
   membershipStatus:[
     'MEMBER - Active',
     'MEMBER - Inactive - In Transition',
@@ -27,7 +26,7 @@ const defaultMemberOptions={
     'Pindah/Keluar',
   ],
 };
-let state, range=4, calendarOffset=0, myTasks=false, followupFilter='active', toastTimer, busy=false, installPrompt;
+let state, attendanceMonth, calendarOffset=0, followupFilter='all', toastTimer, busy=false, installPrompt;
 const esc=value=>String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const date=(value,options={month:'short',day:'numeric'})=>value ? new Intl.DateTimeFormat('en-US',{timeZone:'UTC',...options}).format(new Date(value+'T12:00:00Z')) : '—';
 const validDate=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -46,7 +45,7 @@ const avatar=(person={})=>{
 };
 const btn=(label,action,symbol='',kind='button',id='')=>`<button type="button" class="${kind}" data-action="${action}" data-id="${esc(id)}">${symbol?icon(symbol,16):''}${esc(label)}</button>`;
 const personLink=m=>m ? `<button type="button" class="person-link" data-action="member" data-id="${esc(m.id)}">${esc(m.name)}</button>` : 'Unknown member';
-const brand=()=>`<div class="brand"><span class="brand-icon">${icon('church',22)}</span><div><strong>ChurchCare</strong><small>Church Management</small></div></div>`;
+const brand=(showName=true)=>`<div class="brand"><span class="brand-logo" role="img" aria-label="Gospel Providence Church"></span>${showName?'<strong>GPC Care</strong>':''}</div>`;
 const pageTitle=(title,subtitle,action='',extra='')=>`<header class="page-title">
   ${extra}<div class="page-heading">
     <button type="button" class="icon-button mobile-menu" aria-label="Open navigation" data-action="menu">${icon('menu',18)}</button>
@@ -60,17 +59,18 @@ let oldestFirst=false;
 const route=()=>Object.hasOwn(routes,location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
 const memberPageHash=(id,care=false)=>'#members/'+encodeURIComponent(id)+(care?'/care':'');
 function currentMemberPage(){
-  const match=location.hash.match(/^#members\/([^/]+)(\/care)?$/);
+  const match=location.hash.match(/^#members\/([^/]+)(\/care(?:\/(conversations|upcoming))?)?$/);
   if(!match)return null;
-  try{return {id:decodeURIComponent(match[1]),care:Boolean(match[2])};}catch{return null;}
+  try{return {id:decodeURIComponent(match[1]),care:Boolean(match[2]),section:match[3]};}catch{return null;}
 }
 function navigate(key){if(location.hash==='#'+key) render();else location.hash=key;}
 function layout(key,html){
-  root.innerHTML=`<div class="layout"><button class="overlay" data-action="menu" aria-label="Close navigation"></button><aside class="sidebar">${brand()}<nav aria-label="Main navigation">${menu(['dashboard','members','attendance','followups','calendar'],'WORKSPACE',key)}${menu(['settings'],'PREFERENCES',key)}</nav><div class="sidebar-footer"><button class="profile" data-action="profile">${avatar(state.user)}<span><strong>${esc(state.user.name)}</strong><small>${esc(state.user.role)}</small></span>${icon('down',15)}</button></div></aside><div class="main"><main class="content">${html}</main></div></div>`;
+  root.innerHTML=`<div class="layout"><button class="overlay" data-action="menu" aria-label="Close navigation"></button><aside class="sidebar">${brand(false)}<nav aria-label="Main navigation">${menu(['dashboard','followups','members','attendance','calendar'],'WORKSPACE',key)}${menu(['settings'],'PREFERENCES',key)}</nav><div class="sidebar-footer"><button class="profile" data-action="profile">${avatar(state.user)}<span><strong>${esc(state.user.name)}</strong><small>${esc(state.user.role)}</small></span>${icon('down',15)}</button></div></aside><div class="main"><main class="content">${html}</main></div></div>`;
 }
+const inactiveMember = member => /^MEMBER - Inactive(?: - |$)|^Pindah\/Keluar$/i.test(member.membershipStatus?.trim());
 function birthdays(days){
   const today=new Date(state.today+'T12:00:00Z');
-  return state.members.filter(m=>m.birthday && m.status!=='Inactive').map(m=>{
+  return state.members.filter(m=>m.birthday && !inactiveMember(m)).map(m=>{
     const event=year=>new Date(Date.UTC(year,Number(m.birthday.slice(5,7))-1,Number(m.birthday.slice(8)),12));
     const current=event(today.getUTCFullYear());
     const next=current<today ? event(today.getUTCFullYear()+1) : current;
@@ -79,7 +79,7 @@ function birthdays(days){
 }
 function anniversaries(days){
   const today=new Date(state.today+'T12:00:00Z');
-  return state.members.filter(m=>validDate(m.anniversary) && m.status!=='Inactive').map(m=>{
+  return state.members.filter(m=>validDate(m.anniversary) && !inactiveMember(m)).map(m=>{
     const event=year=>new Date(Date.UTC(year,Number(m.anniversary.slice(5,7))-1,Number(m.anniversary.slice(8)),12));
     const current=event(today.getUTCFullYear());
     const next=current<today ? event(today.getUTCFullYear()+1) : current;
@@ -87,23 +87,47 @@ function anniversaries(days){
   }).filter(m=>m.days<=days).sort((a,b)=>a.days-b.days || a.name.localeCompare(b.name));
 }
 function openTasks(){return state.followups.filter(f=>f.status!=='Complete').sort((a,b)=>(a.due || '9999').localeCompare(b.due || '9999'));}
-function metric(label,value,note,symbol,color,target){
-  return `<button class="metric card" data-action="go" data-id="${target}"><span class="metric-top"><span class="tile ${color}">${icon(symbol,17)}</span>${label}</span><strong class="metric-value">${value}</strong><span class="metric-note">${note}</span></button>`;
+function weeklyAttendance(month){
+  const first=new Date(month+'-01T00:00:00Z');
+  const firstSunday=1+(7-first.getUTCDay())%7;
+  const days=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+  const sundays=new Map();
+  for(let day=firstSunday;day<=days;day+=7){
+    sundays.set(month+'-'+String(day).padStart(2,'0'),{day,total:null});
+  }
+  for(const service of state.attendance){
+    const sunday=sundays.get(service.date);
+    if(!sunday || service.date>state.today)continue;
+    sunday.total=(sunday.total ?? 0)+count(service);
+  }
+  return [...sundays.values()];
 }
-function attendanceChart(){
-  const cutoff=new Date(state.today+'T12:00:00Z');
-  cutoff.setUTCDate(cutoff.getUTCDate()-range*7);
-  const data=sorted().filter(a=>a.date>cutoff.toISOString().slice(0,10) && a.date<=state.today).slice(-range);
-  if(!data.length) return empty('Record a service to see attendance trends.');
-  const upper=Math.max(20,Math.ceil(Math.max(...data.map(count))/20)*20);
+function attendanceChart(month){
+  const data=weeklyAttendance(month);
+  if(!data.some(week=>week.total!==null))return empty('No Sunday services recorded this month.');
+  const upper=Math.max(20,Math.ceil(Math.max(...data.map(week=>week.total))/20)*20);
   const left=32,right=520,top=11,bottom=137;
-  const points=data.map((a,i)=>({x:data.length===1 ? (left+right)/2 : left+14+i*(right-left-28)/(data.length-1),y:bottom-count(a)/upper*(bottom-top),a}));
-  const line=points.map(p=>`${p.x},${p.y}`).join(' ');
-  return `<div class="chart"><svg viewBox="0 0 534 162" role="img" aria-label="Attendance over time"><defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="#c4dfcc" stop-opacity=".72"/><stop offset="100%" stop-color="#e9f4ec" stop-opacity=".35"/></linearGradient></defs>${[0,1,2,3,4].map(i=>{const y=bottom-i*(bottom-top)/4;return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#e7ede7" stroke-dasharray="4 4"/><text x="23" y="${y+4}" text-anchor="end">${upper*i/4}</text>`;}).join('')}${points.length>1?`<polygon points="${points[0].x},${bottom} ${line} ${points.at(-1).x},${bottom}" fill="url(#fill)"/><polyline points="${line}" fill="none" stroke="#367a58" stroke-width="2.5" stroke-linejoin="round"/>`:''}${points.map(({x,y,a},i)=>`<circle cx="${x}" cy="${y}" r="4" fill="white" stroke="#367a58" stroke-width="2"><title>${date(a.date)} · ${count(a)} attendees</title></circle>${data.length<=5 || i%2===0 || i===data.length-1?`<text x="${x}" y="155" text-anchor="middle">${date(a.date)}</text>`:''}`).join('')}</svg><div class="chart-legend"><i></i> Weekly attendance</div></div>
-    <div class="table-wrap attendance-chart-data"><table aria-label="Weekly attendance counts">
-      <thead><tr><th scope="col">Service date</th><th scope="col">Attendees</th></tr></thead>
-      <tbody>${data.map(service=>`<tr><td><time datetime="${esc(service.date)}">${date(service.date,{month:'short',day:'numeric',year:'numeric'})}</time></td><td>${count(service)}</td></tr>`).join('')}</tbody>
-    </table></div>`;
+  const points=data.map((week,i)=>({...week,x:left+(i+.5)*(right-left)/data.length,y:bottom-week.total/upper*(bottom-top)}));
+  const segments=[];
+  for(const point of points){
+    if(point.total===null)continue;
+    if(!segments.length || segments.at(-1).at(-1).day+7!==point.day)segments.push([]);
+    segments.at(-1).push(point);
+  }
+  const label=week=>date(month+'-'+String(week.day).padStart(2,'0'));
+  const summary=points.map(week=>`${label(week)}: ${week.total ?? 'no services recorded'}`).join('; ');
+  return `<div class="chart"><svg viewBox="0 0 534 162" role="img" aria-label="Sunday service attendance. ${esc(summary)}">
+    <defs><linearGradient id="attendance-fill" x2="0" y2="1"><stop stop-color="#cbd4b6" stop-opacity=".72"/><stop offset="100%" stop-color="#e8ecdb" stop-opacity=".35"/></linearGradient></defs>
+    ${[0,1,2,3,4].map(i=>{
+      const y=bottom-i*(bottom-top)/4;
+      return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#dfe4d4" stroke-dasharray="4 4"/><text x="23" y="${y+4}" text-anchor="end">${upper*i/4}</text>`;
+    }).join('')}
+    ${segments.filter(segment=>segment.length>1).map(segment=>{
+      const line=segment.map(({x,y})=>`${x},${y}`).join(' ');
+      return `<polygon points="${segment[0].x},${bottom} ${line} ${segment.at(-1).x},${bottom}" fill="url(#attendance-fill)"/><polyline points="${line}" fill="none" stroke="#5c613d" stroke-width="2.5" stroke-linejoin="round"/>`;
+    }).join('')}
+    ${points.map(week=>`${week.total===null?'':`<circle cx="${week.x}" cy="${week.y}" r="4" fill="white" stroke="#5c613d" stroke-width="2"><title>${label(week)} · ${week.total} attendees</title></circle>`}<text x="${week.x}" y="155" text-anchor="middle">${label(week)}</text>`).join('')}
+    </svg><div class="chart-legend"><i></i> Sunday service attendance</div></div>`;
 }
 function birthdayRows(list,label='birthdays',emptyMessage=`No ${label} in this period.`){
   if(!list.length)return empty(emptyMessage);
@@ -121,25 +145,79 @@ function calendarEvents(year,month){
   }
   return events.sort((a,b)=>a.date.localeCompare(b.date)||a.kind.localeCompare(b.kind)||a.name.localeCompare(b.name));
 }
+let googleMonth, googleMonthEvents, googleCalendarError, calendarRequestId=0, calendarLoading=false;
+function calendarDate(){
+  return new Date(Date.UTC(Number(state.today.slice(0,4)),Number(state.today.slice(5,7))-1+calendarOffset,1));
+}
+async function refreshGoogleCalendar(){
+  const page=route();
+  if(!state?.googleCalendarEnabled || !['calendar','dashboard'].includes(page))return;
+  const month=page==='dashboard'?state.today.slice(0,7):calendarDate().toISOString().slice(0,7);
+  if(calendarLoading && googleMonth===month)return;
+  const requestId=++calendarRequestId, currentUser=state.user.id;
+  if(googleMonth!==month){googleMonth=month;googleMonthEvents=null;googleCalendarError=null;}
+  calendarLoading=true;
+  try{
+    const {events}=await api('calendar-events?month='+month);
+    if(requestId!==calendarRequestId || state?.user.id!==currentUser)return;
+    googleMonthEvents=events;
+    googleCalendarError=null;
+  }catch(error){
+    if(requestId!==calendarRequestId || state?.user.id!==currentUser)return;
+    googleCalendarError=error.message;
+  }finally{
+    if(requestId===calendarRequestId){
+      calendarLoading=false;
+      if(state?.user.id===currentUser){
+        if(route()==='calendar')render();
+        if(route()==='dashboard'){
+          updateDashboardCalendar();
+        }
+      }
+    }
+  }
+}
+function googleEvents(month){
+  if(googleMonth!==month)return [];
+  const membersByName=new Map();
+  for(const m of state.members)membersByName.set(m.name,membersByName.has(m.name)?null:m.id);
+  return (googleMonthEvents||[]).map(({date,summary})=>{
+    const match=/^(Birthday|Anniversary):\s*(.+)$/i.exec(summary);
+    const kind=match?.[1].toLowerCase() || 'event';
+    const name=match?.[2] || summary;
+    return {date,kind,label:match?.[1] || 'Event',name,id:match?membersByName.get(name):null};
+  });
+}
+function calendarItem(item){
+  const title=esc(item.label+': '+item.name);
+  const content=(item.kind==='birthday'?'🎂 ':item.kind==='anniversary'?'💑 ':'')+esc(item.name);
+  return item.id
+    ? '<button class="calendar-event '+item.kind+'" data-action="member" data-id="'+esc(item.id)+'" aria-label="'+title+'" title="'+title+'">'+content+'</button>'
+    : '<span class="calendar-event '+item.kind+'" title="'+title+'">'+content+'</span>';
+}
 function calendarPage(){
-  const start=new Date(Date.UTC(Number(state.today.slice(0,4)),Number(state.today.slice(5,7))-1+calendarOffset,1));
+  const start=calendarDate();
   const year=start.getUTCFullYear(),month=start.getUTCMonth()+1,monthName=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'long',year:'numeric'}).format(start);
   const previousMonth=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'long'}).format(new Date(Date.UTC(year,month-2,1)));
   const nextMonth=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'long'}).format(new Date(Date.UTC(year,month,1)));
   const firstDay=new Date(Date.UTC(year,month-1,1)).getUTCDay(),days=new Date(Date.UTC(year,month,0)).getUTCDate();
-  const events=calendarEvents(year,month),byDate=new Map();
+  const google=state.googleCalendarEnabled, monthKey=start.toISOString().slice(0,7);
+  const events=google?googleEvents(monthKey):calendarEvents(year,month),byDate=new Map();
+  const error=google && googleMonth===monthKey && googleCalendarError;
+  const loading=google && (googleMonth!==monthKey || (!googleMonthEvents && !error));
   for(const event of events) byDate.set(event.date,[...(byDate.get(event.date)||[]),event]);
   const cellCount=Math.ceil((firstDay+days)/7)*7;
   const rows=Array.from({length:cellCount/7},(_,week)=>`<tr>${Array.from({length:7},(_,weekday)=>{
     const day=week*7+weekday-firstDay+1;
     if(day<1||day>days)return '<td aria-hidden="true"></td>';
     const key=`${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`,items=byDate.get(key)||[];
-    return `<td class="calendar-day ${key===state.today?'is-today':''}" aria-label="${date(key,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}"><span class="calendar-day-number">${day}</span>${items.slice(0,2).map(item=>`<button class="calendar-event ${item.kind}" data-action="member" data-id="${esc(item.id)}" aria-label="${esc(item.label+': '+item.name)}" title="${esc(item.label+': '+item.name)}">${item.kind==='birthday'?'🎂':'💑'} ${esc(item.name)}</button>`).join('')}${items.length>2?`<span class="calendar-more">+${items.length-2} more</span>`:''}</td>`;
+    return `<td class="calendar-day ${key===state.today?'is-today':''}" aria-label="${date(key,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}"><span class="calendar-day-number">${day}</span>${items.slice(0,2).map(calendarItem).join('')}${items.length>2?`<span class="calendar-more">+${items.length-2} more</span>`:''}</td>`;
   }).join('')}</tr>`).join('');
-  return pageTitle('Calendar','Member birthdays and anniversaries, recurring every year.',btn('Subscribe','calendar-subscribe','calendar'))+
-    `<section class="card calendar-card"><div class="calendar-toolbar"><div><h2>${esc(monthName)}</h2><p class="muted">${events.length} ${events.length===1?'event':'events'}</p></div><div class="calendar-actions"><button type="button" class="button" data-action="calendar-prev" aria-label="Previous month: ${esc(previousMonth)}">${icon('left',16)}${esc(previousMonth)}</button>${btn('Today','calendar-today')}<button type="button" class="button" data-action="calendar-next" aria-label="Next month: ${esc(nextMonth)}">${esc(nextMonth)}${icon('right',16)}</button></div></div>
+  return pageTitle('Calendar',google?'Events from GPC Members Calendar in Google Calendar.':'Member birthdays and anniversaries, recurring every year.',google?'':btn('Subscribe','calendar-subscribe','calendar'))+
+    `<section class="card calendar-card"><div class="calendar-toolbar"><div><h2>${esc(monthName)}</h2><p class="muted">${loading?'Loading events…':events.length+' '+(events.length===1?'event':'events')}</p></div><div class="calendar-actions"><button type="button" class="button" data-action="calendar-prev" aria-label="Previous month: ${esc(previousMonth)}">${icon('left',16)}${esc(previousMonth)}</button>${btn('Today','calendar-today')}<button type="button" class="button" data-action="calendar-next" aria-label="Next month: ${esc(nextMonth)}">${esc(nextMonth)}${icon('right',16)}</button></div></div>
       <div class="calendar-scroll"><table class="calendar-grid" aria-label="${esc(monthName)}"><thead><tr>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(label=>`<th scope="col" aria-label="${label}">${label.slice(0,3)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="calendar-event-list">${events.length?events.map(item=>`<div class="calendar-event-row"><time datetime="${item.date}">${date(item.date,{month:'short',day:'numeric'})}</time><span class="event-kind ${item.kind}" aria-label="${item.label}">${item.kind==='birthday'?'🎂':'💑'}</span>${personLink(member(item.id))}</div>`).join(''):empty('No birthdays or anniversaries this month.')}</div>
+      ${error?'<p class="error" role="status">'+esc(error)+'</p>':''}
+      <div class="calendar-event-list">${events.length?events.map(item=>`<div class="calendar-event-row"><time datetime="${item.date}">${date(item.date,{month:'short',day:'numeric'})}</time><span class="event-kind ${item.kind}" aria-label="${item.label}">${item.kind==='birthday'?'🎂':item.kind==='anniversary'?'💑':''}</span>${item.id?personLink(member(item.id)):esc(item.name)}</div>`).join(''):loading||error?'':empty(google?'No events this month.':'No birthdays or anniversaries this month.')}</div>
     </section>`;
 }
 function careSummary(id) {
@@ -158,17 +236,112 @@ function careSummary(id) {
     note:last?.note?.trim() || 'No note recorded'};
 }
 
-function followupRows(list,selectable=false){
-  if(!list.length)return empty('No follow-ups here.');
-  return `<div class="table-wrap"><table><thead><tr>${selectable?'<th scope="col"><input type="checkbox" id="select-followups" aria-label="Select all visible follow-ups"></th>':''}<th>Member</th><th>Priority</th><th>Contact status</th><th>Next step</th><th>Assigned to</th><th>Follow up again</th><th>Task status</th><th aria-label="Actions"></th></tr></thead><tbody>${list.map(f=>{const m=member(f.member),care=careSummary(f.member);return `<tr>${selectable?`<td><input type="checkbox" name="selected-followup" value="${esc(f.id)}" aria-label="Select follow-up for ${esc(m?.name || 'member')}" ${selectedFollowups.has(f.id)?'checked':''}></td>`:''}<td><div class="person-cell">${avatar(m)}${personLink(m)}</div><small>${esc(care.last)} · ${esc(care.note.length>140?care.note.slice(0,137)+"…":care.note)}</small></td><td>${esc(f.priority || '—')}</td><td>${esc(f.contactStage || '—')}</td><td>${esc(f.nextStep || f.reason)}</td><td>${esc(owner(f.owner))}</td><td>${f.status==='Complete'?esc(care.next):date(f.due,{month:'short',day:'numeric',year:'numeric'})}</td><td>${pill(status(f))}</td><td><button class="plain-icon" data-action="task" data-id="${esc(f.id)}" aria-label="Edit follow-up">${icon('dots',18)}</button></td></tr>`;}).join('')}</tbody></table></div>`;
+const careConversations=id=>state.interactions.filter(i=>i.member===id).reverse()
+  .sort((a,b)=>b.date.localeCompare(a.date));
+const careUpcoming=id=>openTasks().filter(f=>f.member===id && validDate(f.due));
+const followupCategory=f=>f.category || ([f.reason,f.nextStep].includes('Follow-up rutin GPC')?'Routine Follow-up':'Specific Follow-up');
+function relativeCareDate(value){
+  const days=(Date.parse(value)-Date.parse(state.today))/86400000;
+  const span=Math.abs(days)+' '+(Math.abs(days)===1?'day':'days');
+  return days===0?'today':days<0?span+' ago':'in '+span;
+}
+function followupRows(rows){
+  if(!rows.length)return empty('No follow-ups here.');
+  const heading=(label,key)=>`<th scope="col" ${followupSort===key?`aria-sort="${followupDirection===1?'ascending':'descending'}"`:''}><button type="button" data-action="sort-followups" data-id="${key}">${label}</button></th>`;
+  return `<div class="table-wrap"><table class="followup-table" aria-label="Follow-ups"><thead><tr>
+    ${heading('Member','name')}${heading('Conversation Date','conversation')}
+    <th scope="col">Last Conversation</th>
+    ${heading('Next Follow-up','due')}<th scope="col">Actions</th>
+    </tr></thead><tbody>${rows.map(({f,m,last,due})=>{
+      const care=m?esc(memberPageHash(m.id,true)):'';
+      const urgency=due && due<state.today?'late':due && Date.parse(due)-Date.parse(state.today)<=7*86400000?'soon':'';
+      const dateLabel=value=>`<time datetime="${esc(value)}">${fullDate(value)}</time><small>(${relativeCareDate(value)})</small>`;
+      return `<tr>
+        <td><div class="person-cell">${avatar(m)}${personLink(m)}</div></td>
+        <td>${last?.date?`<div class="followup-detail">${icon('calendar',17)}<span>${dateLabel(last.date)}</span></div>`:'—'}</td>
+        <td>${last?`<a class="followup-detail" href="${care}/conversations">${icon('message',17)}<span><strong>${esc(last.type)}</strong><em>${esc(last.note)}</em>${last.prayer?`<small>Prayer request: ${esc(last.prayer)}</small>`:''}</span></a>`:'—'}</td>
+        <td>${due?`<a class="followup-detail followup-date ${urgency}" href="${care}/upcoming">${icon('calendar',17)}<span>${dateLabel(due)}</span></a>`:'—'}</td>
+        <td>${f?`<button type="button" class="plain-icon" data-action="followup-actions" data-id="${esc(f.id)}" aria-label="Follow-up actions for ${esc(m?.name || 'member')}">${icon('dots',20)}</button>`:`<button type="button" class="plain-icon" data-action="member-task" data-id="${esc(m.id)}" title="Schedule follow-up" aria-label="Schedule follow-up for ${esc(m.name)}">${icon('calendar',20)}</button>`}</td>
+      </tr>`;
+    }).join('')}</tbody></table></div>`;
+}
+let dashboardCalendarSelection=null;
+function updateDashboardCalendar(){
+  const calendar=document.querySelector('.dashboard-calendar');
+  if(!calendar)return;
+  const focused=calendar.contains(document.activeElement)?document.activeElement:null;
+  const dateKey=focused?.dataset.calendarDate;
+  const memberId=focused?.dataset.id;
+  const wasLink=focused?.matches('a');
+  calendar.outerHTML=dashboardCalendar();
+  const updated=document.querySelector('.dashboard-calendar');
+  const replacement=dateKey?[...updated.querySelectorAll('[data-calendar-date]')].find(button=>button.dataset.calendarDate===dateKey)
+    :memberId?[...updated.querySelectorAll('[data-id]')].find(button=>button.dataset.id===memberId)
+    :focused?.hasAttribute('data-calendar-today')?updated.querySelector('[data-calendar-today]')
+    :wasLink?updated.querySelector('a'):null;
+  replacement?.focus({preventScroll:true});
+}
+function dashboardCalendar(){
+  const month=state.today.slice(0,7),start=new Date(month+'-01T00:00:00Z');
+  const year=start.getUTCFullYear(),monthIndex=start.getUTCMonth(),offset=start.getUTCDay();
+  const days=new Date(Date.UTC(year,monthIndex+1,0)).getUTCDate();
+  const monthName=date(month+'-01',{month:'long',year:'numeric'});
+  const google=state.googleCalendarEnabled;
+  const legend=[['birthday','Birthday'],['anniversary','Anniversary']];
+  if(google)legend.push(['event','Other event']);
+  const selected=dashboardCalendarSelection?.startsWith(month+'-')?dashboardCalendarSelection:state.today;
+  const events=google?googleEvents(month):calendarEvents(year,monthIndex+1);
+  const byDate=new Map();
+  for(const event of events)byDate.set(event.date,[...(byDate.get(event.date)||[]),event]);
+  const rows=Array.from({length:Math.ceil((offset+days)/7)},(_,week)=>`<tr>${Array.from({length:7},(_,weekday)=>{
+    const day=week*7+weekday-offset+1;
+    if(day<1 || day>days)return '<td></td>';
+    const key=month+'-'+String(day).padStart(2,'0'),items=byDate.get(key)||[];
+    const dots=legend.filter(([kind])=>items.some(item=>item.kind===kind)).map(([kind])=>`<span class="calendar-dot ${kind}"></span>`).join('');
+    return `<td><button type="button" class="dashboard-calendar-day" data-calendar-date="${key}" aria-pressed="${key===selected}" ${key===state.today?'aria-current="date"':''} aria-label="${date(key,{weekday:'long',month:'long',day:'numeric'})}${items.length?', '+items.length+(items.length===1?' event':' events'):''}"><span>${day}</span><span class="calendar-dots" aria-hidden="true">${dots}</span></button></td>`;
+  }).join('')}</tr>`).join('');
+  const error=google && googleMonth===month && googleCalendarError;
+  const loading=google && (googleMonth!==month || (!googleMonthEvents && !error));
+  return `<section class="card dashboard-calendar" aria-labelledby="dashboard-calendar-month">
+    <div><div class="dashboard-calendar-month"><h2 id="dashboard-calendar-month">${monthName}</h2><button type="button" class="button" data-calendar-today>Today</button></div>
+      <table aria-labelledby="dashboard-calendar-month"><thead><tr>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(day=>`<th scope="col" aria-label="${day}">${day.slice(0,1)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
+    </div>
+    <div class="dashboard-calendar-details">
+      <div class="dashboard-calendar-header">
+        <h3 id="dashboard-calendar-date">${date(selected,{weekday:'long',month:'long',day:'numeric'})}</h3>
+        <div class="dashboard-calendar-tools">
+          <ul class="dashboard-calendar-legend" aria-label="Event legend">${legend.map(([kind,label])=>`<li><span class="calendar-dot ${kind}" aria-hidden="true"></span>${label}</li>`).join('')}</ul>
+          <a href="#calendar">View calendar</a>
+        </div>
+      </div>
+      ${loading?'<p class="muted" role="status">Loading events…</p>':error?'<p class="muted" role="status">Calendar events unavailable.</p>':
+        byDate.has(selected)?`<ul class="dashboard-calendar-events" aria-labelledby="dashboard-calendar-date">${byDate.get(selected).map(item=>{
+          const label=legend.find(([kind])=>kind===item.kind)[1];
+          const person=item.id && member(item.id);
+          return `<li class="${item.kind}"><span class="calendar-dot ${item.kind}" aria-hidden="true"></span><div><small>${label}</small>${person?personLink(person):`<strong>${esc(item.name)}</strong>`}</div></li>`;
+        }).join('')}</ul>`:'<p class="muted">No events on this date.</p>'}
+
+    </div>
+  </section>`;
 }
 function dashboard(){
-  const past=sorted().filter(a=>a.date<=state.today), last=past.at(-1), prev=past.at(-2), change=count(last)-count(prev);
-  const tasks=openTasks().filter(f=>f.owner===state.user.id), overdue=tasks.filter(f=>status(f)==='Overdue').length, upcoming=birthdays(30);
+  const currentMonth=state.today.slice(0,7);
+  const recordedMonths=[...new Set(state.attendance
+    .filter(service=>service.date<=state.today && new Date(service.date+'T00:00:00Z').getUTCDay()===0)
+    .map(service=>service.date.slice(0,7)))].sort().reverse();
+  const months=[...new Set([currentMonth,...recordedMonths])];
+  const month=months.includes(attendanceMonth)?attendanceMonth:recordedMonths[0] ?? currentMonth;
+  const tasks=openTasks().filter(f=>f.owner===state.user.id), upcoming=birthdays(30);
+  const schedule=tasks.filter(f=>validDate(f.due)&&f.due>=state.today);
   return pageTitle('Good morning, '+state.user.name.split(' ')[0]+'!',"Here’s what’s happening in your church community.",btn('Record Attendance','record','plus','button primary'),`<div class="date-line">${icon('calendar',15)}${date(state.today,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</div>`)+
-  `<div class="dashboard-content"><div class="stats">${metric('Total Members',state.members.length,`${state.members.filter(m=>m.status==='Active').length} active members`,'users','','members')}${metric('Last Attendance',last?count(last):'—',prev?`<span class="${change>=0?'positive':'warn'}">${icon('trend',14)} ${change>0?'+':''}${change}</span> vs. prior service`:last?date(last.date):'No service recorded','checklist','blue','attendance')}${metric('Open Follow-ups',tasks.length,overdue?`<span class="warn">${overdue} overdue</span>`:'Pastoral care tasks','heart','orange','followups')}${metric('Upcoming Birthdays',upcoming.length,'In the next 30 days','cake','purple','birthdays')}</div>
-  <section class="card table-card"><div class="card-header"><div><h2>Follow-ups</h2><p>Keep track of members who need your care</p></div>${btn('View all','go','right','button','followups')}</div>${followupRows(tasks.slice(0,4))}</section>
-  <div class="overview"><section class="card"><div class="card-header"><div><h2>Attendance Overview</h2><p>Weekly Sunday service attendance</p></div><select id="range" class="compact-select" aria-label="Attendance date range"><option value="4" ${range===4?'selected':''}>Last 4 weeks</option><option value="8" ${range===8?'selected':''}>Last 8 weeks</option><option value="12" ${range===12?'selected':''}>Last 12 weeks</option></select></div>${attendanceChart()}</section><section class="card"><div class="card-header"><div><h2>Upcoming Birthdays</h2><p>Celebrate your church family</p></div><span class="tile purple">${icon('cake',17)}</span></div>${birthdayRows(upcoming.slice(0,3))}<div class="birthday-footer">${btn('View all birthdays','go','right','button ghost','birthdays')}</div></section></div></div>`;
+  `<div class="dashboard-content">${dashboardCalendar()}
+  <section class="card table-card"><div class="card-header"><h2>My Upcoming Follow-ups</h2>${btn('View all follow-ups','go','right','button','followups')}</div>
+    ${schedule.length?`<ul class="care-tasks dashboard-schedule" role="list">${schedule.map(f=>`<li>
+      ${dated(f.due)}
+      <div>${personLink(member(f.member))}<p>${esc(f.nextStep || f.reason)}</p></div>
+      ${btn('Edit','task','','button',f.id)}
+    </li>`).join('')}</ul>`:empty('You have no upcoming follow-ups scheduled.')}</section>
+  <div class="overview"><section class="card"><div class="card-header"><div><h2>Attendance Overview</h2><p>Sunday service attendance</p></div><select id="range" class="compact-select" aria-label="Attendance month">${months.map(key=>`<option value="${key}" ${key===month?'selected':''}>${date(key+'-01',{month:'short',year:'numeric'})}</option>`).join('')}</select></div>${attendanceChart(month)}</section><section class="card"><div class="card-header"><div><h2>Upcoming Birthdays</h2><p>Celebrate your church family</p></div><span class="tile purple">${icon('cake',17)}</span></div>${birthdayRows(upcoming.slice(0,3))}<div class="birthday-footer">${btn('View all birthdays','go','right','button ghost','birthdays')}</div></section></div></div>`;
 }
 function memberAttendanceStats(){
   const month=state.today.slice(0,7);
@@ -188,11 +361,12 @@ function memberRows(query='',filters={},stats=memberAttendanceStats()){
   const last30=new Date(currentDate),last90=new Date(currentDate);
   last30.setUTCDate(last30.getUTCDate()-30);
   last90.setUTCDate(last90.getUTCDate()-90);
+  const choiceFilters=['gender','maritalStatus']
+    .filter(key=>filters[key]);
   const list=[...state.members].filter(m=>{
     const last=stats.last.get(m.id)||'';
     const within30=last>=last30.toISOString().slice(0,10);
     const within90=last>=last90.toISOString().slice(0,10);
-    const count=stats.monthly.get(m.id)||0;
     const memberStatusMatches=filters.memberStatus==='__unspecified__'
       ? !m.membershipStatus
       : !filters.memberStatus||filters.memberStatus===m.membershipStatus;
@@ -201,18 +375,57 @@ function memberRows(query='',filters={},stats=memberAttendanceStats()){
         :filters.lastAttended==='30'?Boolean(last)&&within30
         :filters.lastAttended==='31-90'?Boolean(last)&&!within30&&within90
         :Boolean(last)&&!within90);
-    const monthlyAttendanceMatches=!filters.monthlyAttendance||count===Number(filters.monthlyAttendance);
+    const ministries=Array.isArray(m.ministry)?m.ministry:m.ministry?[m.ministry]:[];
     return memberStatusMatches
+      && choiceFilters.every(key=>filters[key]==='__unspecified__'?!m[key]:m[key]===filters[key])
+      && (!filters.ministry || (filters.ministry==='__unspecified__'?!ministries.length:ministries.includes(filters.ministry)))
       && lastAttendedMatches
-      && monthlyAttendanceMatches
       && [m.name,m.email,m.phone].some(v=>v?.toLowerCase().includes(query.toLowerCase()));
   }).sort((a,b)=>a.name.localeCompare(b.name));
   if(!list.length)return empty('No members found.');
-  return `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Member status</th><th>Phone</th><th>Last attended</th><th>Attendance this month</th><th>Email</th></tr></thead><tbody>${list.map(m=>`<tr><td><div class="person-cell">${avatar(m)}${personLink(m)}</div></td><td>${m.membershipStatus?esc(m.membershipStatus):pill(m.status)}</td><td>${esc(m.phone || '—')}</td><td>${date(stats.last.get(m.id))}</td><td>${stats.monthly.get(m.id)||0}</td><td>${esc(m.email || '—')}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Member status</th><th>Phone</th><th>Last attended</th><th>Attendance this month</th><th>Email</th></tr></thead><tbody>${list.map(m=>`<tr><td><div class="person-cell">${avatar(m)}${personLink(m)}</div></td><td>${esc(m.membershipStatus || '—')}</td><td>${esc(m.phone || '—')}</td><td>${date(stats.last.get(m.id))}</td><td>${stats.monthly.get(m.id)||0}</td><td>${esc(m.email || '—')}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function followupResults(){
   const query=followupQuery.trim().toLowerCase();
-  return followupRows([...state.followups].filter(f=>[member(f.member)?.name,f.reason,f.nextStep].some(value=>value?.toLowerCase().includes(query)) && (!myTasks||f.owner===state.user.id) && (followupFilter==='all' || (f.status==='Complete')===(followupFilter==='complete'))).sort((a,b)=>Number(a.status==='Complete')-Number(b.status==='Complete') || (a.due || '9999').localeCompare(b.due || '9999')),true);
+  const byMember=new Map();
+  const matchingMembers=new Set();
+  const [year,month,day]=state.today.split('-').map(Number);
+  const lastDayOfNextMonth=new Date(Date.UTC(year,month+1,0)).getUTCDate();
+  const through=new Date(Date.UTC(year,month,Math.min(day,lastDayOfNextMonth))).toISOString().slice(0,10);
+  const since=new Date(Date.UTC(year,month-1,day-14)).toISOString().slice(0,10);
+  const candidates=state.followups.filter(f=>{
+    if(followupFilter==='all')return true;
+    if(followupFilter==='complete')return f.status==='Complete';
+    return f.status!=='Complete' && f.due>=state.today && f.due<=through;
+  });
+  candidates.sort((a,b)=>{
+    const aComplete=a.status==='Complete', bComplete=b.status==='Complete';
+    return Number(aComplete)-Number(bComplete) || (aComplete
+      ? (b.completedOn || b.due || '').localeCompare(a.completedOn || a.due || '')
+      : (a.due || '9999').localeCompare(b.due || '9999'));
+  });
+  for(const f of candidates){
+    if(!byMember.has(f.member))byMember.set(f.member,f);
+    if(query && [member(f.member)?.name,f.reason,f.nextStep].some(value=>value?.toLowerCase().includes(query))){
+      matchingMembers.add(f.member);
+    }
+  }
+  if(followupFilter!=='upcoming'){
+    for(const {member:memberId} of state.interactions){
+      if(!byMember.has(memberId) && member(memberId))byMember.set(memberId,null);
+    }
+  }
+  const rows=[...byMember].map(([memberId,f])=>{
+    const m=member(memberId);
+    const last=careConversations(memberId)[0];
+    return {f,m,last,name:m?.name || '',conversation:last?.date || '',due:f?.status==='Complete'?careUpcoming(memberId)[0]?.due:f?.due};
+  }).filter(row=>followupFilter!=='complete' || (row.conversation>=since && row.conversation<=state.today))
+    .filter(({m,f,last,name})=>!query || matchingMembers.has(m?.id || f?.member)
+    || [name,last?.note,last?.prayer].some(value=>value?.toLowerCase().includes(query)));
+  return followupRows(rows.sort((a,b)=>
+    Number(!a[followupSort])-Number(!b[followupSort])
+    || followupDirection*(a[followupSort] || '').localeCompare(b[followupSort] || '')
+  ));
 }
 const pages={
   dashboard,
@@ -224,20 +437,19 @@ const pages={
       </div><div id="member-results">${memberRows(memberQuery,memberFilters)}</div></section>`;
   },
   attendance:()=>pageTitle('Attendance','Record and review attendance at church events.',btn('Record Attendance','record','plus','button primary'))+`<section class="card table-card"><div class="card-header"><h2>Event history</h2></div>${state.attendance.length?`<div class="table-wrap"><table><thead><tr><th>Event date</th><th>Event name</th><th>Present</th><th></th></tr></thead><tbody>${sorted().reverse().map(a=>`<tr><td>${date(a.date,{year:'numeric',month:'short',day:'numeric'})}</td><td>${esc(a.label)}</td><td>${count(a)}</td><td>${btn('Edit','record','','button',a.date)}</td></tr>`).join('')}</tbody></table></div>`:empty('No events have been recorded.')}</section>`,
-  followups:()=>pageTitle('Follow-ups','Assign and track pastoral care across your team.',btn('New Follow-up','task','plus','button primary'))+`<section class="card"><div class="toolbar followup-toolbar"><label class="search-field">${icon('search',16)}<input type="search" id="followup-search" autocomplete="off" value="${esc(followupQuery)}" placeholder="Search follow-ups…" aria-label="Search follow-ups"></label><select id="followup-filter" class="compact-select" aria-label="Follow-up queue">${[['active','Needs follow-up'],['complete','Completed'],['all','All follow-ups']].map(([value,label])=>`<option value="${value}" ${value===followupFilter?'selected':''}>${label}</option>`).join('')}</select><label class="check-row"><input id="my-tasks" type="checkbox" ${myTasks?'checked':''}> Assigned to me</label><button type="button" class="button" data-action="assign-followups" disabled>Assign selected</button></div><div id="followup-results">${followupResults()}</div></section>`,
+  followups:()=>pageTitle('Follow-ups','Review recent conversations and plan the next follow-up.',btn('New Follow-up','task','plus','button primary'))+`<section class="card"><div class="toolbar followup-toolbar"><label class="search-field">${icon('search',16)}<input type="search" id="followup-search" autocomplete="off" value="${esc(followupQuery)}" placeholder="Search follow-ups…" aria-label="Search follow-ups"></label><select id="followup-filter" class="compact-select" aria-label="Follow-up queue">${[['all','All Follow-ups'],['upcoming','Upcoming Follow-up'],['complete','Completed']].map(([value,label])=>`<option value="${value}" ${value===followupFilter?'selected':''}>${label}</option>`).join('')}</select></div><div id="followup-results">${followupResults()}</div></section>`,
   birthdays:()=>pageTitle('Birthdays','See upcoming birthdays for your church members.')+`<section class="card table-card"><div class="card-header"><h2>Next 12 months</h2></div>${birthdayRows(birthdays(365))}</section>`,
   calendar:calendarPage,
-  settings:()=>pageTitle('Settings',state.canManageMemberOptions||state.canCreateUsers?'Manage member fields, user accounts, and notifications.':'Manage your account and notifications.')+`<div class="stack settings-grid">${state.canManageMemberOptions?memberOptionSettings():''}${state.canChangePassword?passwordSettings():''}${state.canCreateUsers?accountSettings():''}<section class="card panel stack"><div><h2>Push notifications</h2><p class="muted">Enable push on each device you want to use. On iPhone or iPad, add ChurchCare to your Home Screen from Safari, then open it there.</p></div><div><button class="button primary" data-action="push-enable">Enable on this device</button> <button class="button" data-action="push-disable">Disable on this device</button></div>${installPrompt?btn('Install ChurchCare','install') : ''}</section><section class="card panel"><h2>Reminder preferences</h2><form id="preferences" class="stack"><div>${[['birthdays','Birthday and anniversary reminders'],['inactivity','Inactivity alerts'],['followups','Follow-up due dates']].map(([key,label])=>`<label class="check-row"><input type="checkbox" name="${key}" ${state.preferences[key]?'checked':''}> ${label}</label>`).join('')}</div><label class="field">Telegram fallback chat ID<input name="telegram" inputmode="numeric" value="${esc(state.preferences.telegram)}" ${state.telegramAvailable?'':'disabled'} placeholder="${state.telegramAvailable?'Private chat ID':'Telegram is not configured'}"></label><p class="muted">When push delivery fails or no device is subscribed, ChurchCare can send your reminder to a private Telegram chat.</p><div><button class="button primary">Save Preferences</button></div></form></section></div>`
+  settings:()=>pageTitle('Settings',state.canManageMemberOptions||state.canCreateUsers?'Manage member fields, user accounts, and notifications.':'Manage your account and notifications.')+`<div class="stack settings-grid">${state.canManageMemberOptions?memberOptionSettings():''}${state.canChangePassword?passwordSettings():''}${state.canCreateUsers?accountSettings():''}<section class="card panel stack"><div><h2>Push notifications</h2><p class="muted">Enable push on each device you want to use. On iPhone or iPad, add GPC Care to your Home Screen from Safari, then open it there.</p></div><div><button class="button primary" data-action="push-enable">Enable on this device</button> <button class="button" data-action="push-disable">Disable on this device</button></div>${installPrompt?btn('Install GPC Care','install') : ''}</section><section class="card panel"><h2>Reminder preferences</h2><form id="preferences" class="stack"><div>${[['birthdays','Birthday and anniversary reminders'],['inactivity','Inactivity alerts'],['followups','Follow-up due dates']].map(([key,label])=>`<label class="check-row"><input type="checkbox" name="${key}" ${state.preferences[key]?'checked':''}> ${label}</label>`).join('')}</div><label class="field">Telegram fallback chat ID<input name="telegram" inputmode="numeric" value="${esc(state.preferences.telegram)}" ${state.telegramAvailable?'':'disabled'} placeholder="${state.telegramAvailable?'Private chat ID':'Telegram is not configured'}"></label><p class="muted">When push delivery fails or no device is subscribed, GPC Care can send your reminder to a private Telegram chat.</p><div><button class="button primary">Save Preferences</button></div></form></section></div>`
 };
 function memberOptionSettings(){
   const fields=[
     ['gender','Gender'],
     ['maritalStatus','Marital status'],
-    ['status','Activity status'],
     ['membershipStatus','Member status'],
   ];
   return `<section class="card panel stack"><div><h2>Member detail dropdowns</h2><p class="muted">Enter one option per line. “Not specified” remains available for gender and marital status. Assigned-to choices come from user accounts.</p></div>
-    <form id="member-options" class="stack">${fields.map(([key,label])=>`<label class="field">${label}<textarea name="${key}" rows="4" maxlength="5100" ${['status','membershipStatus'].includes(key)?'required':''}>${esc(state.memberOptions[key].join('\n'))}</textarea></label>`).join('')}
+    <form id="member-options" class="stack">${fields.map(([key,label])=>`<label class="field">${label}<textarea name="${key}" rows="4" maxlength="5100" ${key==='membershipStatus'?'required':''}>${esc(state.memberOptions[key].join('\n'))}</textarea></label>`).join('')}
       <p class="error" role="alert"></p><div><button class="button primary">Save dropdown options</button></div>
     </form>
   </section>`;
@@ -266,7 +478,7 @@ function accountSettings(){
     </form>
   </section>`;
 }
-function render(first=false){if(state){const profile=currentMemberPage(), m=profile && member(profile.id);const key=profile?'members':route();layout(key,profile?renderMemberPage(m,profile.care):pages[key]());if(key==='followups')syncFollowupSelection();document.title=(m?.name || routes[key][0])+' · ChurchCare';motion.shellIn(first);motion.pageIn();}}
+function render(first=false){if(state){const profile=currentMemberPage(), m=profile && member(profile.id);const key=profile?'members':route();layout(key,profile?renderMemberPage(m,profile.care):pages[key]());scrollToCareSection(profile);document.title=(m?.name || routes[key][0])+' · GPC Care';motion.shellIn(first);motion.pageIn();}}
 async function api(path,method='GET',data){
   const response=await fetch('/api/'+path,{method,headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
   const result=await response.json();
@@ -300,8 +512,8 @@ function modal(title,html,kind=''){
   motion.modalIn();
 }
 function closeModal(){motion.modalOut(()=>{dialog.close();dialog.classList.remove('member-dialog','member-detail-dialog','attendance-dialog');});}
-function form(html,label){
-  return `<form id="editor" class="stack">${html}<p class="error" role="alert"></p><div class="modal-actions">${btn('Cancel','close')}<button class="button primary">${label}</button></div></form>`;
+function form(html,label,extraAction='',submitStyle='primary'){
+  return `<form id="editor" class="stack">${html}<p class="error" role="alert"></p><div class="modal-actions">${extraAction}${btn('Cancel','close')}<button class="button ${submitStyle}">${label}</button></div></form>`;
 }
 function passwordField(label,name,autocomplete='current-password'){
   const id='password-'+autocomplete+'-'+name;
@@ -322,22 +534,6 @@ function ministryChoices(value){
   return `<fieldset class="field choice-group"><legend>Ministry</legend><div class="choice-options">${options.map(option=>`<label class="check-row"><input type="checkbox" name="ministry" value="${esc(option)}" ${selected.includes(option)?'checked':''}> ${esc(option)}</label>`).join('')}</div></fieldset>`;
 }
 const owners=(current)=>select('Assigned to','owner',[['','Unassigned'],...state.users.map(u=>[u.id,u.name])],current);
-function followupAssignees(){
-  return select('Assigned to','owner',state.users.map(user=>[user.id,user.role ? user.name+' · '+user.role : user.name]),state.user.id,true);
-}
-function syncFollowupSelection(){
-  const boxes=[...root.querySelectorAll('[name="selected-followup"]')];
-  const visible=new Set(boxes.map(box=>box.value));
-  for(const id of selectedFollowups) if(!visible.has(id)) selectedFollowups.delete(id);
-  const selectAll=root.querySelector('#select-followups');
-  if(selectAll){
-    selectAll.checked=selectedFollowups.size===boxes.length;
-    selectAll.indeterminate=selectedFollowups.size>0 && !selectAll.checked;
-  }
-  const button=root.querySelector('[data-action="assign-followups"]');
-  button.disabled=selectedFollowups.size===0;
-  button.textContent=selectedFollowups.size ? `Assign selected (${selectedFollowups.size})` : 'Assign selected';
-}
 let edit;
 function editMember(id){
   const m=member(id) || {};
@@ -376,12 +572,16 @@ function editMember(id){
     <section class="form-section" aria-labelledby="membership-information-heading">
       <h3 id="membership-information-heading">Church Membership information</h3>
       <div class="form-grid">
-        ${select('Activity status','status',[...new Set([...options.status,...(m.status && !options.status.includes(m.status)?[m.status]:[])])],m.status || options.status[0] || '',true)}
         ${select('Member status','membershipStatus',statusOptions,m.membershipStatus || '',true)}
         ${field('Joined','joined',m.joined,'date')}
         ${ministryChoices(m.ministry)}
       </div>
-    </section>`,'Save Member'),'member');
+    </section>
+    ${id && state.canDeleteMember?`<section class="member-danger-zone" aria-labelledby="member-danger-heading">
+      <h3 id="member-danger-heading">Danger Zone</h3>
+      <p>Only profiles with no linked records can be deleted.</p>
+      ${btn('Delete Member','delete-member','trash','button danger',id)}
+    </section>`:''}`,'Save Member'),'member');
   syncMemberFamilyFields(dialog.querySelector('#editor'));
 }
 function addNewcomer(){
@@ -417,12 +617,15 @@ function renderMemberPage(m,care){
   const back='<a class="member-back" href="#members">← Back to Members</a>';
   if(!m)return back+pageTitle('Member unavailable','This member could not be found.');
   const tab=(label,isCare)=>`<a href="${esc(memberPageHash(m.id,isCare))}" ${care===isCare?'aria-current="page"':''}>${label}</a>`;
-  return `<div class="member-page" data-member-id="${esc(m.id)}">${back}<div class="member-heading"><div class="person-cell">${avatar(m)}<div><h1>${esc(m.name)}</h1>${pill(m.status)}</div></div><div class="care-actions">${btn('Edit Profile','edit-member','','button',m.id)}${btn('Log Interaction','interaction','plus','button primary',m.id)}</div></div>
+  return `<div class="member-page" data-member-id="${esc(m.id)}">${back}<div class="member-heading"><div class="person-cell">${avatar(m)}<div><h1>${esc(m.name)}</h1>${m.membershipStatus?pill(m.membershipStatus):''}</div></div><div class="care-actions">${btn('Edit Profile','edit-member','','button',m.id)}${btn('Log Interaction','interaction','plus','button primary',m.id)}</div></div>
     <nav class="member-tabs" aria-label="Member profile">${tab("Member's Information",false)}${tab('Pastoral Care',true)}</nav>
     <div class="member-tab-content">${memberTabContent(m,care)}</div></div>`;
 }
 function memberTabContent(m,care){
   return care?pastoralCare(m.id):memberInformation(m);
+}
+function scrollToCareSection(profile){
+  if(profile?.section)root.querySelector('#care-'+profile.section)?.scrollIntoView({block:'start'});
 }
 function updateMemberTab(){
   const profile=currentMemberPage();
@@ -431,10 +634,11 @@ function updateMemberTab(){
   const m=member(profile.id);
   if(!m)return false;
   for(const tab of page.querySelectorAll('.member-tabs a')){
-    if(tab.hash===location.hash)tab.setAttribute('aria-current','page');
+    if(tab.hash===memberPageHash(profile.id,profile.care))tab.setAttribute('aria-current','page');
     else tab.removeAttribute('aria-current');
   }
   page.querySelector('.member-tab-content').innerHTML=memberTabContent(m,profile.care);
+  scrollToCareSection(profile);
   return true;
 }
 function memberInformation(m){
@@ -472,16 +676,16 @@ function memberInformation(m){
     <section class="member-info-section"><h2>Attendance History</h2>${attendance.length?attendance.map(a=>`<div class="timeline-item"><strong>${esc(a.label)}</strong><p class="muted">${fullDate(a.date)} · ${a.present.includes(m.id)?'Present':'Absent'}</p></div>`).join(''):empty('No attendance recorded for this member.')}</section></div>`;
 }
 function pastoralCare(id){
-  const tasks=openTasks().filter(f=>f.member===id && f.due).sort((a,b)=>a.due.localeCompare(b.due));
-  const contacts=state.interactions.filter(i=>i.member===id)
-    .sort((a,b)=>oldestFirst?a.date.localeCompare(b.date):b.date.localeCompare(a.date));
-  return `<div><section class="card care-upcoming">
+  const tasks=careUpcoming(id);
+  const contacts=careConversations(id);
+  if(oldestFirst)contacts.reverse();
+  return `<div><section class="card care-upcoming" id="care-upcoming">
     <header class="care-section-header">
       <h2>${icon('calendar',18)} Upcoming Follow-ups</h2>
       ${btn('Add Follow-up','member-task','plus','button primary',id)}
     </header>
-    ${tasks.length?`<ul class="care-tasks" role="list">${tasks.map(f=>`<li>${dated(f.due)}<div><strong>${esc(f.category || (f.reason==='Follow-up rutin GPC' || f.nextStep==='Follow-up rutin GPC' ? 'Routine Follow-up' : 'Specific Follow-up'))}</strong> ${status(f)==='Overdue'?pill('Overdue'):''}<p>${esc([f.reason,f.nextStep,f.conversationNote].filter(Boolean).filter((value,index,items)=>items.indexOf(value)===index).join(' · '))}</p></div><div class="care-actions">${btn('Complete','complete-task','check','button care-complete',f.id)}${btn('Reschedule','reschedule-task','calendar','button',f.id)}</div></li>`).join('')}</ul>`:empty('No open follow-ups for this member.')}</section>
-    <section class="care-section"><header class="care-section-header"><h2>Conversation Timeline</h2><div class="care-actions">
+    ${tasks.length?`<ul class="care-tasks" role="list">${tasks.map(f=>`<li>${dated(f.due)}<div><strong>${esc(followupCategory(f))}</strong> ${status(f)==='Overdue'?pill('Overdue'):''}<p>${esc([f.reason,f.nextStep,f.conversationNote].filter(Boolean).filter((value,index,items)=>items.indexOf(value)===index).join(' · '))}</p></div><div class="care-actions">${btn('Complete','complete-task','check','button care-complete',f.id)}${btn('Reschedule','reschedule-task','calendar','button',f.id)}</div></li>`).join('')}</ul>`:empty('No open follow-ups for this member.')}</section>
+    <section class="care-section" id="care-conversations"><header class="care-section-header"><h2>Conversation Timeline</h2><div class="care-actions">
     <select class="compact-select" id="care-order" aria-label="Sort conversations"><option value="newest">Newest First</option><option value="oldest" ${oldestFirst?'selected':''}>Oldest First</option></select></div></header>
     ${contacts.length?`<ol class="care-timeline" role="list">${contacts.map(i=>`<li>
     <span class="care-marker">${icon(interactionIcons[i.type] || 'message',16)}</span>
@@ -494,10 +698,13 @@ function pastoralCare(id){
           </div>
           <p class="muted">${i.id.startsWith('legacy-followup:')?'Imported follow-up history':'Contacted by '+esc(owner(i.author))}${i.followupId?' · Follow-up resolved':''}</p>
         </div>
-        <div class="care-actions">
-          ${btn('Edit','edit-interaction','edit','button',i.id)}
-          ${btn('Delete','delete-interaction','','button',i.id)}
-        </div>
+        <details class="care-entry-menu">
+          <summary class="icon-button" aria-label="Conversation actions">${icon('dots',18)}</summary>
+          <div class="card care-entry-menu-options">
+            ${btn('Edit','edit-interaction','','button',i.id)}
+            ${btn('Delete','delete-interaction','','button',i.id)}
+          </div>
+        </details>
       </header>
       ${infoBlock('Conversation Summary',i.note)}
     ${i.prayer || i.nextAction?`<div class="care-notes">${i.prayer?infoBlock('Prayer Requests',i.prayer):''}${i.nextAction?infoBlock('Next Action / Commitment',i.nextAction):''}</div>`:''}</article></li>`).join('')}</ol>`:empty('No interactions recorded for this member.')}</section></div>`;
@@ -505,7 +712,7 @@ function pastoralCare(id){
 function record(id){
   const a=state.attendance.find(a=>a.date===id);
   edit={kind:'attendance',id};
-  const list=[...state.members].filter(m=>m.status!=='Inactive'||a?.present.includes(m.id)).sort((a,b)=>a.name.localeCompare(b.name));
+  const list=[...state.members].filter(m=>!inactiveMember(m)||a?.present.includes(m.id)).sort((a,b)=>a.name.localeCompare(b.name));
   const eventTypes=['Sunday Service','CG gabungan'];
   const eventType=eventTypes.includes(a?.label)?a.label:'Other';
   const customEventName=eventType==='Other'?(a?.label || ''):'';
@@ -528,15 +735,45 @@ function interaction(memberId,interactionId='',followup){
     :!interactionId&&next
     ?`<p class="muted wide">This interaction will resolve the next follow-up scheduled for ${date(next.due,{year:'numeric',month:'short',day:'numeric'})}.</p>`
     :record?.followupId?'<p class="muted wide">This interaction resolved a planned next follow-up.</p>':'';
+  modal(followup?'Complete Follow-up':interactionId?'Edit Activity':'Log Interaction',
+    form(conversationFields(record,followupNotice),followup?'Save and Complete':interactionId?'Save Activity':'Save Interaction'));
+}
+function conversationFields(record,notice=''){
   const dateField=`<label class="field"><span>Date${requiredMark}</span><input type="date" name="date" value="${esc(record?.date ?? state.today)}" max="${esc(state.today)}" ${record?.date===''?'':'required'}></label>`;
-  modal(followup?'Complete Follow-up':interactionId?'Edit Activity':'Log Interaction',form(`<div class="form-grid">${select('Interaction type','type',interactionTypes,record?.type || 'Call')}${dateField}${followupNotice}</div><label class="field"><span>Conversation Summary${requiredMark}</span><textarea name="note" required maxlength="5000" placeholder="What happened, and what should happen next?">${esc(record?.note)}</textarea></label><label class="field">Prayer Requests<textarea name="prayer" maxlength="5000">${esc(record?.prayer)}</textarea></label><label class="field">Next Action / Commitment<textarea name="nextAction" maxlength="5000">${esc(record?.nextAction)}</textarea></label>`,followup?'Save and Complete':interactionId?'Save Activity':'Save Interaction'));
+  return `<div class="form-grid">${select('Interaction type','type',interactionTypes,record?.type || 'Call')}${dateField}${notice}</div><label class="field"><span>Conversation Summary${requiredMark}</span><textarea name="note" required maxlength="5000" placeholder="What happened, and what should happen next?">${esc(record?.note)}</textarea></label><label class="field">Prayer Requests<textarea name="prayer" maxlength="5000">${esc(record?.prayer)}</textarea></label>`;
+}
+function showFollowupActions(id){
+  const followup=state.followups.find(f=>f.id===id);
+  if(!followup)return;
+  modal('Follow-up actions',`<div class="stack">
+    ${btn('Edit','edit-followup-row','edit','button',id)}
+    ${followup.status==='Complete'?btn('Schedule follow-up','member-task','calendar','button',followup.member):btn('Complete','complete-task','check','button',id)}
+  </div>`);
+}
+function editFollowupRow(id){
+  const followup=state.followups.find(f=>f.id===id);
+  if(!followup)return;
+  const record=careConversations(followup.member)[0];
+  const deleteAction=followup.status==='Complete'?'':btn('Delete Follow-up','delete-task','trash','button',id);
+  if(!record){
+    modal('Edit follow-up',`<div class="stack"><p class="muted">No conversation recorded.</p>
+      <div class="modal-actions">${deleteAction}${btn('Close','close')}</div></div>`);
+    return;
+  }
+  edit={kind:'edit-followup-row',id,conversationId:record.id};
+  modal('Edit follow-up',form(`<section class="form-section"><h3>Last Conversation</h3>
+    ${conversationFields(record)}</section>`,'Save changes',deleteAction));
 }
 function followupAction(id,kind){
   const f=state.followups.find(f=>f.id===id);
   if(!f || f.status==='Complete')return;
   if(kind==='complete-task'){interaction(f.member,'',f);return;}
   edit={kind,id};
-  modal('Reschedule Follow-up',form(`<label class="field"><span>New due date${requiredMark}</span><input type="date" name="due" value="${esc(f.due)}" min="${state.today}" required></label>`,'Reschedule'));
+  if(kind==='delete-task'){
+    modal('Delete Follow-up',form(`<p>Delete the follow-up for <strong>${esc(member(f.member)?.name || 'this member')}</strong> scheduled for <strong>${fullDate(f.due)}</strong>?</p>`,'Delete Follow-up'));
+    return;
+  }
+  modal('Reschedule Follow-up',form(`<label class="field"><span>New due date${requiredMark}</span><input type="date" name="due" value="${esc(f.due)}" min="${state.today}" required></label>`,'Reschedule',btn('Delete','delete-task','trash','button',id)));
 }
 function editInteraction(id){
   const record=state.interactions.find(item=>item.id===id);
@@ -570,6 +807,13 @@ async function saveEditor(formNode){
   const fields=new FormData(formNode);
   const values=Object.fromEntries(fields);
   const {kind,id,member:memberId}=edit;
+  if(kind==='delete-member'){
+    Object.assign(state,await api('members','DELETE',{id,version:state.version}));
+    closeModal();
+    navigate('members');
+    notify('Member deleted.');
+    return;
+  }
   let savedInteractionId='';
   const data=structuredClone({version:state.version,members:state.members,attendance:state.attendance,followups:state.followups,interactions:state.interactions});
   if(kind==='member'){
@@ -615,7 +859,6 @@ async function saveEditor(formNode){
       id:uid(),
       created:state.today,
       name:values.name.trim(),
-      status:state.memberOptions.status.includes('New member')?'New member':state.memberOptions.status[0],
       membershipStatus:'NON MEMBER - NEW',
     });
   }
@@ -633,6 +876,19 @@ async function saveEditor(formNode){
     const entry={...previous,...values,id:id||uid(),owner:previous?.owner ?? state.user.id,status:previous?.status || 'Open'};
     data.followups=data.followups.filter(f=>f.id!==id);
     data.followups.push(entry);
+  }
+  if(kind==='edit-followup-row'){
+    const followup=data.followups.find(f=>f.id===id);
+    if(!followup)throw Error('This follow-up no longer exists.');
+    const record=data.interactions.find(item=>item.id===edit.conversationId && item.member===followup.member);
+    if(!record)throw Error('This conversation no longer exists.');
+    const {type,date,note,prayer}=values;
+    Object.assign(record,{type,date,note,prayer});
+  }
+  if(kind==='delete-task'){
+    if(!data.followups.some(f=>f.id===id && f.status!=='Complete'))throw Error('This follow-up is no longer open.');
+    if(data.interactions.some(item=>item.followupId===id))throw Error('This follow-up is linked to a conversation and cannot be deleted.');
+    data.followups=data.followups.filter(f=>f.id!==id);
   }
   if(kind==='reschedule-task'){
     const followup=data.followups.find(f=>f.id===id && f.status!=='Complete');
@@ -654,7 +910,9 @@ async function saveEditor(formNode){
   render();
   closeModal();
   const savedInteraction=kind==='interaction'&&!id&&state.interactions.find(item=>item.id===savedInteractionId);
-  if(savedInteraction?.followupId){
+  if(kind==='delete-task'){
+    notify('Follow-up deleted.');
+  }else if(savedInteraction?.followupId){
     const scheduled=state.followups.find(task=>task.member===memberId && task.status!=='Complete'
       && !data.followups.some(previous=>previous.id===task.id));
     notify(scheduled
@@ -679,7 +937,7 @@ function notifications(){
   modal('Notifications',`<div class="stack">${todayNotice}<div><h3>Upcoming birthdays</h3>${birthdayRows(b.filter(m=>m.days>0),'birthdays','No upcoming birthdays in this period.')}</div><div><h3>Upcoming anniversaries</h3>${birthdayRows(a.filter(m=>m.days>0),'anniversaries','No upcoming anniversaries in this period.')}</div><div><h3>Assigned follow-ups</h3>${f.length?f.slice(0,5).map(item=>`<div class="timeline-item">${btn(member(item.member)?.name || 'Follow-up','task','','button',item.id)} <span class="muted">${date(item.due)}</span></div>`).join(''):empty('No open follow-ups assigned to you.')}</div>${btn('Notification Settings','go','settings','button','settings')}</div>`);
 }
 async function push(enable){
-  if(!('serviceWorker' in navigator) || !('PushManager' in window))throw Error('Push is unavailable in this browser. On iOS, open ChurchCare from your Home Screen.');
+  if(!('serviceWorker' in navigator) || !('PushManager' in window))throw Error('Push is unavailable in this browser. On iOS, open GPC Care from your Home Screen.');
   if(enable&&!state.vapid)throw Error('Push needs to be configured on the server first.');
   const registration=await navigator.serviceWorker.getRegistration();
   if(!registration)throw Error('The app is still preparing. Try again in a moment.');
@@ -695,20 +953,25 @@ async function push(enable){
   notify(enable?'Push enabled on this device.':'Push disabled on this device.');
 }
 function login(){
-  root.innerHTML=`<main class="login"><div class="glow glow-a"></div><div class="glow glow-b"></div><section class="card stack">${brand()}<h1>Sign in</h1><p class="muted">Sign in with your ChurchCare account.</p><form id="login" class="stack">${field('Email or account ID','email','','text',true)}${passwordField('Password','password')}<p class="error" role="alert"></p><button class="button primary">Sign In</button></form></section></main>`;
+  root.innerHTML=`<main class="login"><div class="glow glow-a"></div><div class="glow glow-b"></div><section class="card stack">${brand()}<h1>Sign in</h1><p class="muted">Sign in with your GPC Care account.</p><form id="login" class="stack">${field('Email or account ID','email','','text',true)}${passwordField('Password','password')}<p class="error" role="alert"></p><button class="button primary">Sign In</button></form></section></main>`;
   root.querySelector('[name=email]').autocomplete='username';
   motion.loginIn();
 }
 async function showLogin(){
-  selectedFollowups.clear();
+
   memberQuery='';
   followupQuery='';
   memberFilters={};
   state=null;
+  dashboardCalendarSelection=null;
+  attendanceMonth=undefined;
+  calendarRequestId++;
+  googleMonth=googleMonthEvents=googleCalendarError=null;
+  calendarLoading=false;
   login();
 }
 async function initialize(first=false){
-  try{state=await api('state');render(first);}
+  try{state=await api('state');render(first);refreshGoogleCalendar();}
   catch(error){if(error.status===401)await showLogin();else root.innerHTML=`<main class="content"><p class="error">${esc(error.message)}</p><button class="button" data-action="refresh">Try Again</button></main>`;}
 }
 let transitioning=false,pendingTransition=false;
@@ -718,7 +981,8 @@ async function transition(){
   await motion.pageOut();
   transitioning=false;
   render();
-  window.scrollTo(0,0);
+  refreshGoogleCalendar();
+  if(!currentMemberPage()?.section)window.scrollTo(0,0);
   if(pendingTransition){pendingTransition=false;transition();}
 }
 document.addEventListener('pointerover',event=>{
@@ -735,8 +999,37 @@ function toggleMenu(){
   if(layoutNode.classList.contains('nav-open'))motion.drawerOut();
   else motion.drawerIn();
 }
+document.addEventListener('keydown',event=>{
+  if(event.key!=='Escape')return;
+  const menu=event.target.closest('.care-entry-menu[open]');
+  if(!menu)return;
+  menu.open=false;
+  menu.querySelector('summary').focus();
+});
 document.addEventListener('click',async event=>{
+  const toggle=event.target.closest('.care-entry-menu summary');
+  for(const menu of document.querySelectorAll('.care-entry-menu[open]')){
+    if(toggle?.parentElement===menu)continue;
+    menu.open=false;
+    if(menu.contains(event.target))menu.querySelector('summary').focus();
+  }
+  const calendarDay=event.target.closest('[data-calendar-date], [data-calendar-today]');
+  if(calendarDay){
+    dashboardCalendarSelection=calendarDay.dataset.calendarDate ?? state.today;
+    updateDashboardCalendar();
+    return;
+  }
   const button=event.target.closest('[data-action]');
+  if(button?.dataset.action==='sort-followups'){
+    const key=button.dataset.id;
+    followupDirection=key===followupSort?-followupDirection:key==='conversation'?-1:1;
+    followupSort=key;
+    const results=root.querySelector('#followup-results');
+    results.innerHTML=followupResults();
+
+    results.querySelector('[aria-sort] button')?.focus();
+    return;
+  }
   if(!button)return;
   const {action,id=''}=button.dataset;
   try{
@@ -769,25 +1062,25 @@ document.addEventListener('click',async event=>{
     if(action==='record')record(id);
     if(action==='member'){if(dialog.open)closeModal();location.hash=memberPageHash(id);}
     if(action==='edit-member')editMember(id);
+    if(action==='delete-member' && state.canDeleteMember && member(id)){
+      edit={kind:'delete-member',id};
+      modal('Delete Member',form(`<p>Permanently delete <strong>${esc(member(id).name)}</strong> from the member directory?</p>`,'Delete Member','','danger'));
+      dialog.querySelector('[data-action="close"][type="button"]')?.focus();
+    }
     if(action==='add-newcomer')addNewcomer();
     if(action==='task')task(id);
+    if(action==='followup-actions')showFollowupActions(id);
+    if(action==='edit-followup-row')editFollowupRow(id);
     if(action==='member-task')task('',id);
-    if(action==='complete-task'||action==='reschedule-task')followupAction(id,action);
+    if(['complete-task','reschedule-task','delete-task'].includes(action))followupAction(id,action);
     if(action==='interaction')interaction(id);
     if(action==='edit-interaction')editInteraction(id);
     if(action==='delete-interaction')await deleteInteraction(id);
     if(action==='profile')profile();
-    if(action==='assign-followups' && selectedFollowups.size){
-      const count=selectedFollowups.size;
-      modal('Assign follow-ups',`<form id="assign-followups" class="stack"><p>${count} ${count===1?'follow-up':'follow-ups'} selected</p>
-        ${followupAssignees()}<p class="error" role="alert"></p>
-        <div class="modal-actions">${btn('Cancel','close')}<button class="button primary">Assign</button></div>
-      </form>`);
-    }
     if(action==='notifications')notifications();
-    if(action==='calendar-prev'){calendarOffset--;render();}
-    if(action==='calendar-next'){calendarOffset++;render();}
-    if(action==='calendar-today'){calendarOffset=0;render();}
+    if(action==='calendar-prev'){calendarOffset--;render();refreshGoogleCalendar();}
+    if(action==='calendar-next'){calendarOffset++;render();refreshGoogleCalendar();}
+    if(action==='calendar-today'){calendarOffset=0;render();refreshGoogleCalendar();}
     if(action==='calendar-subscribe'){
       const googleCalendar=window.open('about:blank','_blank');
       try{
@@ -824,7 +1117,7 @@ document.addEventListener('submit',async event=>{
     closeModal();
     return;
   }
-  if(!['editor','preferences','member-options','login','create-user','assign-followups','change-password'].includes(formNode.id))return;
+  if(!['editor','preferences','member-options','login','create-user','change-password'].includes(formNode.id))return;
   event.preventDefault();
   if(busy)return;
   busy=true;
@@ -836,14 +1129,6 @@ document.addEventListener('submit',async event=>{
       await api('login','POST',Object.fromEntries(new FormData(formNode)));
       if(dialog.open)closeModal();
       await initialize(true);
-    }
-    if(formNode.id==='assign-followups'){
-      const ids=[...selectedFollowups];
-      const assigned=await api('followups/assign','PUT',{ids,owner:new FormData(formNode).get('owner'),version:state.version});
-      Object.assign(state,assigned);
-      state=await api('state');
-      selectedFollowups.clear();
-      closeModal();render();notify(ids.length===1?'Follow-up assignment saved.':`${ids.length} follow-up assignments saved.`);
     }
     if(formNode.id==='change-password'){
       const {currentPassword,newPassword,confirmPassword}=Object.fromEntries(new FormData(formNode));
@@ -886,13 +1171,17 @@ document.addEventListener('submit',async event=>{
   }finally{busy=false;if(submit)submit.disabled=false;}
 });
 function showMemberFilters(){
-  const statuses=[...new Set([...state.memberOptions.membershipStatus,...state.members.map(m=>m.membershipStatus).filter(Boolean)])];
-  const month=date(state.today,{month:'long',year:'numeric'});
-  const counts=Array.from({length:1+Math.max(4,...memberAttendanceStats().monthly.values())},(_,count)=>[String(count),`${count} ${count===1?'service':'services'}`]);
+  const values=key=>[...new Set([...state.memberOptions[key],...state.members.map(m=>m[key]).filter(Boolean)])];
+  const choices=(label,key,options,blank='Not specified',filterKey=key)=>select(label,filterKey,[
+    ['','Any'],['__unspecified__',blank],...options
+  ],memberFilters[filterKey]);
+  const ministries=[...new Set([...ministryOptions,...state.members.flatMap(m=>m.ministry || [])])];
   modal('Filter members',`<form id="member-filters" class="stack">
-    ${select('Member status','memberStatus',[['','All statuses'],['__unspecified__','Not specified'],...statuses],memberFilters.memberStatus)}
+    ${choices('Gender','gender',values('gender'))}
+    ${choices('Marital status','maritalStatus',values('maritalStatus'))}
+    ${choices('Member status','membershipStatus',values('membershipStatus'),'Not specified','memberStatus')}
+    ${choices('Ministry','ministry',ministries,'No ministry')}
     ${select('Last attended','lastAttended',[['','Any time'],['never','Never'],['30','Last 30 days'],['31-90','31–90 days ago'],['90+','Over 90 days ago']],memberFilters.lastAttended)}
-    ${select(`Attendance in ${month}`,'monthlyAttendance',[['','Any count'],...counts],memberFilters.monthlyAttendance)}
     <div class="modal-actions">${btn('Clear filters','clear-member-filters')}<button class="button primary">Apply filters</button></div>
   </form>`);
 }
@@ -908,7 +1197,7 @@ document.addEventListener('input',event=>{
   if(event.target.id==='followup-search'){
     followupQuery=event.target.value;
     document.querySelector('#followup-results').innerHTML=followupResults();
-    syncFollowupSelection();
+
     return;
   }
   if(event.target.id!=='member-search')return;
@@ -933,30 +1222,18 @@ document.addEventListener('change',event=>{
     updateMemberTab();
     document.getElementById('care-order')?.focus({preventScroll:true});
   }
-  if(event.target.id==='range'){range=Number(event.target.value);render();}
-  if(event.target.name==='selected-followup'){
-    if(event.target.checked) selectedFollowups.add(event.target.value);
-    else selectedFollowups.delete(event.target.value);
-    syncFollowupSelection();
-  }
-  if(event.target.id==='select-followups'){
-    selectedFollowups.clear();
-    for(const box of root.querySelectorAll('[name="selected-followup"]')){
-      box.checked=event.target.checked;
-      if(box.checked) selectedFollowups.add(box.value);
-    }
-    syncFollowupSelection();
-  }
-  if(event.target.id==='followup-filter'){selectedFollowups.clear();followupFilter=event.target.value;render();}
-  if(event.target.id==='my-tasks'){selectedFollowups.clear();myTasks=event.target.checked;render();}
+  if(event.target.id==='range'){attendanceMonth=event.target.value;render();document.getElementById("range")?.focus({preventScroll:true});}
+  if(event.target.id==='followup-filter'){followupFilter=event.target.value;render();document.getElementById('followup-filter')?.focus({preventScroll:true});}
 });
 dialog.addEventListener('cancel',event=>{event.preventDefault();closeModal();});
 window.addEventListener('hashchange',()=>{
   if(state && !transitioning && updateMemberTab())return;
-  selectedFollowups.clear();
+
   transition();
 });
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;if(route()==='settings')render();});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshGoogleCalendar();});
+setInterval(()=>{if(!document.hidden)refreshGoogleCalendar();},60_000);
 motion.ready();
 initialize(true);

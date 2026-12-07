@@ -2,6 +2,8 @@ import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual, scryptSync, createHash } from 'node:crypto';
 import { openStorage } from './storage.js';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { googleCalendar, googleCalendarSecret, monthEvents } from './google-calendar.js';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { demo, empty } from './seed.js';
@@ -9,11 +11,11 @@ import { demo, empty } from './seed.js';
 const publicDir = join(dirname(fileURLToPath(import.meta.url)),'public');
 
 const production = Boolean(process.env.CRM_USERS);
+const googleCalendarEnabled = production && existsSync(googleCalendarSecret);
 const roles = new Set(['Admin', 'Elder', 'Staff']);
 const defaultMemberOptions = {
   gender: ['Male','Female'],
   maritalStatus: ['Single','Menikah','Cerai','Janda/duda'],
-  status: ['Active','New member','Inactive'],
   membershipStatus: [
     'MEMBER - Active',
     'MEMBER - Inactive - In Transition',
@@ -25,6 +27,7 @@ const defaultMemberOptions = {
   ],
 };
 const memberOptionKeys = Object.keys(defaultMemberOptions);
+const inactiveMember = member => /^MEMBER - Inactive(?: - |$)|^Pindah\/Keluar$/i.test(member.membershipStatus?.trim());
 function memberOptionsOrDefault(options){
   return Object.fromEntries(memberOptionKeys.map(key=>[
     key,key==='membershipStatus' && Array.isArray(options?.[key])
@@ -46,7 +49,7 @@ function validateMemberOptions(input){
     const clean=values.map(value=>typeof value==='string'?value.trim():'');
     if(clean.some(value=>!value || value.length>100 || /[\u0000-\u001f\u007f]/.test(value))
       || new Set(clean.map(value=>value.toLowerCase())).size!==clean.length) fail('Dropdown options must be unique, non-empty text of 100 characters or fewer.');
-    if(!clean.length && !['gender','maritalStatus'].includes(key)) fail('Activity status and member status need at least one option.');
+    if(!clean.length && key==='membershipStatus') fail('Member status needs at least one option.');
     options[key]=clean;
   }
   return options;
@@ -98,10 +101,18 @@ async function normalizeMembershipStatuses(){
     const row=await read(),state=JSON.parse(row.state);
     let converted=0;
     for(const member of state.members){
+      if(Object.hasOwn(member,'status')){
+        delete member.status;
+        converted++;
+      }
       if(['NON MEMBER (New Comer)','NON MEMBER - New Comer'].includes(member.membershipStatus)){
         member.membershipStatus='NON MEMBER - NEW';
         converted++;
       }
+    }
+    if(state.memberOptions && Object.hasOwn(state.memberOptions,'status')){
+      delete state.memberOptions.status;
+      converted++;
     }
     if(Array.isArray(state.memberOptions?.membershipStatus)){
       const normalized=[...new Set(state.memberOptions.membershipStatus
@@ -114,11 +125,11 @@ async function normalizeMembershipStatuses(){
     }
     if(!converted) return;
     if(await write(state,row.version)){
-      console.log(`Normalized ${converted} non-member membership status${converted===1?'':' records or options'}.`);
+      console.log(`Normalized ${converted} member status${converted===1?'':' records or options'}.`);
       return;
     }
   }
-  throw Error('Could not normalize non-member membership statuses because records kept changing.');
+  throw Error('Could not normalize member statuses because records kept changing.');
 }
 await normalizeMembershipStatuses();
 
@@ -217,6 +228,10 @@ async function listAuthUsers() {
     return {...user,salt,hash:Buffer.from(hash,'hex'),credential};
   });
 }
+// GPC Care has one Elder handling follow-ups. Keep ownership tied to his account.
+const danielFollowupOwner = production
+  ? (await listAuthUsers()).find(user => user.id === '11a8beefc07d946653663b99c4531546' && user.role === 'Elder')?.id
+  : undefined;
 const vapid = process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY;
 const webpush = vapid ? (await import('web-push')).default : null;
 if(vapid) webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:admin@example.com',process.env.VAPID_PUBLIC_KEY,process.env.VAPID_PRIVATE_KEY);
@@ -249,6 +264,7 @@ function twoMonthsAfter(value) {
 function ensureSchedule(state, today, previous = null) {
   const previousStatus = new Map((previous || []).map(task => [task.id, task.status]));
   for (const task of state.followups) {
+    if (danielFollowupOwner) task.owner = danielFollowupOwner;
     if (task.status === 'Complete' && !task.completedOn && previousStatus.get(task.id) !== 'Complete' && previous !== null) {
       task.completedOn = today;
     }
@@ -262,7 +278,7 @@ function ensureSchedule(state, today, previous = null) {
   for (const member of state.members) {
     const tasks = state.followups.filter(task => task.member === member.id);
     const membership = (member.membershipStatus || '').toLowerCase().replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s/g,'');
-    if (member.status !== 'Active' || (membership && membership !== 'member-active')) continue;
+    if (membership !== 'member-active') continue;
     const completed = tasks.filter(task => task.status === 'Complete');
     const contactDate = task => [task.contacted, task.met].filter(validScheduleDate).sort().at(-1) || [task.completedOn,task.due].find(validScheduleDate) || '';
     completed.sort((a,b) => contactDate(b).localeCompare(contactDate(a)));
@@ -284,7 +300,7 @@ function ensureSchedule(state, today, previous = null) {
       slot.count++;
     }
     state.followups.push({id:randomBytes(12).toString('hex'), member:member.id,
-      owner:last?.owner || member.owner || '', due, status:'Open', reason:'Follow-up rutin GPC',
+      owner:danielFollowupOwner || last?.owner || member.owner || '', due, status:'Open', reason:'Follow-up rutin GPC',
       nextStep:'Follow-up rutin GPC', contactStage:'Belum dihubungi'});
   }
 }
@@ -349,7 +365,6 @@ function validate(data, state, users, userId){
     || (m.email!=null && m.email!=='' && !str(m.email)) || (m.phone!=null && m.phone!=='' && !str(m.phone))
     || !date(m.created) || (m.birthday!=null && m.birthday!=='' && !date(m.birthday))
     || (m.owner!=null && !owner(m.owner))
-    || !(memberOptions.status.includes(m.status) || state.members.some(previous=>previous.id===m.id && previous.status===m.status))
     || !memberStatus(m))
     || !unique(data.members.map(m=>m.id))) fail('Check member details.');
   const members=new Set(data.members.map(m=>m.id));
@@ -417,6 +432,7 @@ function validate(data, state, users, userId){
   const previousTasks = state.followups;
   const oldInteractions = new Set(state.interactions.map(item => item.id));
   for(const key of ['members','attendance','followups','interactions']) state[key]=data[key];
+  for(const member of state.members) delete member.status;
   for(const interaction of state.interactions) delete interaction.meaningful;
   for (const interaction of state.interactions.filter(item => !oldInteractions.has(item.id))) {
     const pending = state.followups.filter(task => task.owner === userId && task.member === interaction.member && task.status !== 'Complete');
@@ -436,7 +452,7 @@ function validate(data, state, users, userId){
 }
 function calendarIcs(state){
   const timestamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');
-  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//ChurchCare//Member Calendar//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH'];
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//GPC Care//Member Calendar//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH'];
   for(const member of state.members){
     for(const [kind,value,label] of [['birthday',member.birthday,'Birthday'],['anniversary',member.anniversary,'Anniversary']]){
       if(typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -545,10 +561,18 @@ createServer(async(req,res)=>{
     if(path==='/api/state' && req.method==='GET'){
       const row=await read(), {subscriptions,preferences,alerts,calendarTokens,...records}=JSON.parse(row.state);
       return json(200,{...records,...pastoralRecords(records,user.id),memberOptions:memberOptionsOrDefault(records.memberOptions),version:row.version,users:authUsers.map(({id,name,role})=>({id,name,role})),user:{id:user.id,name:user.name,role:user.role},
-        demo:!production,canChangePassword:Boolean(storage.changePassword),canCreateUsers:user.role==='Admin' && Boolean(storage.createUser),today:day(),vapid:vapid ? process.env.VAPID_PUBLIC_KEY : null,telegramAvailable:!!process.env.TELEGRAM_BOT_TOKEN,
+        demo:!production,canChangePassword:Boolean(storage.changePassword),canCreateUsers:user.role==='Admin' && Boolean(storage.createUser),canDeleteMember:['Admin','Elder'].includes(user.role),today:day(),vapid:vapid ? process.env.VAPID_PUBLIC_KEY : null,telegramAvailable:!!process.env.TELEGRAM_BOT_TOKEN,
         canManageMemberOptions:user.role==='Admin',
+        googleCalendarEnabled,
         calendarUrl:calendarTokens?.[user.id]?'/calendar/'+calendarTokens[user.id]+'.ics':null,
         preferences:{birthdays:true,inactivity:true,followups:true,telegram:'',...preferences[user.id]}});
+    }
+    if(path==='/api/calendar-events' && req.method==='GET' && googleCalendarEnabled){
+      const month=new URL(req.url,'http://localhost').searchParams.get('month');
+      if(!/^[2-9]\d{3}-(?:0[1-9]|1[0-2])$/.test(month || '')) fail('Invalid calendar month.');
+      const events=monthEvents(await googleCalendar(),month);
+      res.setHeader('Cache-Control','no-store');
+      return json(200,{events});
     }
     if(path==='/api/calendar.ics' && req.method==='GET'){
       const state=JSON.parse((await read()).state);
@@ -561,7 +585,7 @@ createServer(async(req,res)=>{
       await update(state=>{state.calendarTokens={...state.calendarTokens,[user.id]:calendarToken};});
       return json(200,{url:'/calendar/'+calendarToken+'.ics'});
     }
-    if(path==='/api/followups/assign' && req.method==='PUT'){
+    if(!danielFollowupOwner && path==='/api/followups/assign' && req.method==='PUT'){
       const input=await body(req);
       const ids=input?.ids;
       if(!Array.isArray(ids) || !ids.length || ids.some(id=>typeof id!=='string')) fail('Select at least one follow-up.');
@@ -574,10 +598,28 @@ createServer(async(req,res)=>{
       if(!await write(state,row.version)) conflict();
       return json(200,{version:row.version+1});
     }
+    if(path==='/api/members' && req.method==='DELETE'){
+      if(!['Admin','Elder'].includes(user.role)) fail('Only administrators and elders can delete members.',403);
+      const {id,version}=await body(req) ?? {};
+      const row=await read(), state=JSON.parse(row.state);
+      if(version!==row.version) conflict();
+      if(!state.members.some(member=>member.id===id)) fail('This member no longer exists.',404);
+      if(state.members.some(member=>member.spouseId===id)
+        || state.attendance.some(event=>event.present.includes(id))
+        || state.followups.some(task=>task.member===id)
+        || state.interactions.some(item=>item.member===id)) {
+        fail('This member has linked records and cannot be deleted.',409);
+      }
+      state.members=state.members.filter(member=>member.id!==id);
+      if(!await write(state,row.version)) conflict();
+      return json(200,{version:row.version+1,...pastoralRecords(state,user.id)});
+    }
     if(path==='/api/state' && req.method==='PUT'){
       const incoming=await body(req), row=await read(), state=JSON.parse(row.state);
       if(incoming.version!==row.version) conflict();
       mergePastoralRecords(incoming,state,user.id);
+      const incomingMemberIds=new Set(incoming.members.map(member=>member?.id));
+      if(state.members.some(member=>!incomingMemberIds.has(member.id))) fail('Use Delete Member to remove a member.');
       validate(incoming,state,authUsers,user.id);
       reconcileSpouseRelationships(state);
       if(!await write(state,row.version)) conflict();
@@ -617,7 +659,7 @@ createServer(async(req,res)=>{
     res.writeHead(200,{'Content-Type':types[extname(file)],'Cache-Control':'no-cache','Content-Length':contents.byteLength});
     res.end(contents);
   }catch(error){if(!error.status) console.error(error); if(!res.headersSent) json(error.status || 500,{error:error.status ? error.message : 'Something went wrong.'}); else res.end();}
-}).listen(process.env.PORT || 3000,'0.0.0.0',()=>console.log('ChurchCare listening on port '+(process.env.PORT || 3000)));
+}).listen(process.env.PORT || 3000,'0.0.0.0',()=>console.log('GPC Care listening on port '+(process.env.PORT || 3000)));
 
 function pendingAlerts(state,today){
   const result=[];
@@ -628,7 +670,7 @@ function pendingAlerts(state,today){
         && new Date(today.slice(0,4)+'-02-29T12:00:00Z').getUTCMonth()===1);
   };
   for(const m of state.members){
-    if(m.status==='Inactive') continue;
+    if(inactiveMember(m)) continue;
     if(isRecurringDate(m.birthday)) result.push({kind:'birthdays',key:'birthday:'+m.id+':'+today,owner:m.owner,title:'Birthday reminder',member:m.id});
     if(isRecurringDate(m.anniversary)) result.push({kind:'birthdays',key:'anniversary:'+m.id+':'+today,owner:m.owner,title:'Anniversary reminder',member:m.id});
     const missed=state.attendance.filter(a=>a.date>=m.created && a.date<=today).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,3);
@@ -652,8 +694,9 @@ async function scan(){
     for(const alert of pendingAlerts(state,today)){
       if(alert.kind==='inactivity' && alert.member && !state.alerts['task:'+alert.key]){
         await update(s=>{
+          if(!s.members.some(member=>member.id===alert.member)) return;
           if(!s.followups.some(f=>f.member===alert.member && f.reason==='Missed 3 services' && f.status!=='Complete')){
-            s.followups.push({id:randomBytes(12).toString('hex'),member:alert.member,owner:alert.owner,due:today,reason:'Missed 3 services',status:'Open'});
+            s.followups.push({id:randomBytes(12).toString('hex'),member:alert.member,owner:danielFollowupOwner || alert.owner,due:today,reason:'Missed 3 services',status:'Open'});
           }
           s.alerts['task:'+alert.key]=today;
         });
@@ -663,7 +706,7 @@ async function scan(){
         const p=state.preferences[user.id] || {}, key=user.id+':'+alert.key;
         if(p[alert.kind]===false || state.alerts[key]) continue;
         const remindedMember=alert.member ? state.members.find(m=>m.id===alert.member) : null;
-        const message=remindedMember ? `${remindedMember.name} — Open ChurchCare for details.` : 'Open ChurchCare for details.';
+        const message=remindedMember ? `${remindedMember.name} — Open GPC Care for details.` : 'Open GPC Care for details.';
         let delivered=false;
         for(const sub of vapid ? state.subscriptions[user.id] || [] : []){
           try{await webpush.sendNotification(sub,JSON.stringify({title:alert.title,body:message,tag:alert.key}),{timeout:10000,TTL:3600});delivered=true;}

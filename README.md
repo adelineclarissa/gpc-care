@@ -35,9 +35,9 @@ To revoke access, remove the administrator from `CRM_USERS` and restart. To inva
 
 ## Member profiles
 
-Only **Full name**, **Activity status**, and **Member status** are required when adding or editing a member. Other profile fields can be left blank.
+Only **Full name** and **Member status** are required when adding or editing a member. Other profile fields can be left blank.
 
-Administrators can edit the shared **Gender**, **Marital status**, **Activity status**, and **Member status** dropdown choices in **Settings → Member detail dropdowns**, with one option per line. “Not specified” remains available for gender and marital status; assignment choices are managed through user accounts. Removing a choice does not rewrite existing member records.
+Administrators can edit the shared **Gender**, **Marital status**, and **Member status** dropdown choices in **Settings → Member detail dropdowns**, with one option per line. “Not specified” remains available for gender and marital status; assignment choices are managed through user accounts. Removing a choice does not rewrite existing member records.
 
 For a married member, choose their husband or wife from the member directory or enter a name when they are not listed. A name that exactly matches one directory member is linked automatically. Directory spouses are linked both ways, marked married on both profiles, and can be opened from either member profile.
 
@@ -50,3 +50,32 @@ On server startup, recognizable legacy anniversary dates are converted to `YYYY-
 ## Motion
 
 [GSAP](https://gsap.com) drives the login, dashboard, and page-transition animations. It is loaded as a plain `<script>` from `public/gsap.min.js` (there is no bundler), and every animation lives in `public/motion.js`, which is a no-op when GSAP is unavailable or the visitor prefers reduced motion. `npm install` copies the vendored build through `npm run vendor` (`scripts/vendor-gsap.js`). GSAP is licensed under the GreenSock "Standard no charge" license.
+
+## Backend development with synthetic data
+
+Run an isolated PostgreSQL 17 database from this repository. Its migrations
+create the same five application tables and constraints as production. The
+fixture generator uses the fictional records in the repository and adds an
+owned follow-up and its linked conversation for permission testing.
+
+```sh
+docker compose -f compose.dev-db.yaml up -d --wait
+node scripts/seed-dev.js | docker compose -f compose.dev-db.yaml exec -T db \
+  psql -X -v ON_ERROR_STOP=1 -U churchcare_dev -d churchcare_dev
+```
+
+Point the backend at localhost port 55432 using the `CRM_PGHOST` configuration.
+The PostgreSQL driver also accepts `PGPORT=55432`. Set `CRM_PGDATABASE`,
+`CRM_PGUSER`, and `CRM_PGPASSWORD` to `churchcare_dev`. Set a local HTTPS
+`CRM_ORIGIN` and provide synthetic `CRM_USERS` accounts with the fixture IDs
+`grace`, `daniel`, and `sarah`. Production mode exercises the PostgreSQL
+account and privacy paths. The seed fills an empty state row and can be
+rerun safely. Run it before starting the backend for the first time.
+
+Keep SQL changes in numbered files in `db/migrations`. A fresh development
+volume applies them in order. For a production deployment, apply only the new
+migration files through the production deployment account. The existing
+production database already matches `0001_baseline.sql`. Track the JSON
+record shape in application validation and synthetic fixtures because
+PostgreSQL stores those records in a text column. Development requires no
+production database credentials or data exports.
