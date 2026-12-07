@@ -33,6 +33,20 @@ To revoke access, remove the administrator from `CRM_USERS` and restart. To inva
 - Preferences are per administrator. The app tries that administrator’s registered push devices first and uses Telegram when none accept delivery. Push acceptance is determined by the push provider. Notifications use generic text and members’ details stay behind sign-in.
 - The installable shell can open offline. Reading and updating church records requires a connection, and the service worker does not cache those records.
 
+## Member profiles
+
+Only **Full name**, **Activity status**, and **Member status** are required when adding or editing a member. Other profile fields can be left blank.
+
+Administrators can edit the shared **Gender**, **Marital status**, **Activity status**, and **Member status** dropdown choices in **Settings → Member detail dropdowns**, with one option per line. “Not specified” remains available for gender and marital status; assignment choices are managed through user accounts. Removing a choice does not rewrite existing member records.
+
+For a married member, choose their husband or wife from the member directory or enter a name when they are not listed. A name that exactly matches one directory member is linked automatically. Directory spouses are linked both ways, marked married on both profiles, and can be opened from either member profile.
+
+## Member calendar
+
+The **Calendar** sidebar page shows recurring member birthdays and anniversaries. Use **Subscribe** to open Google Calendar and add a live subscription. Anyone with the private calendar link can view these dates; keep it private.
+
+On server startup, recognizable legacy anniversary dates are converted to `YYYY-MM-DD` for the date picker. Ambiguous or unrecognized values are kept unchanged; the member profile displays them, and editing lets you replace them with a date without losing the original if left blank.
+
 ## Motion
 
 [GSAP](https://gsap.com) drives the login, dashboard, and page-transition animations. It is loaded as a plain `<script>` from `public/gsap.min.js` (there is no bundler), and every animation lives in `public/motion.js`, which is a no-op when GSAP is unavailable or the visitor prefers reduced motion. `npm install` copies the vendored build through `npm run vendor` (`scripts/vendor-gsap.js`). GSAP is licensed under the GreenSock "Standard no charge" license.
